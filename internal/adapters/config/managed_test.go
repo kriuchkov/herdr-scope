@@ -421,7 +421,7 @@ func TestConfigureThenUnconfigureGivesTheFileBack(t *testing.T) {
 		require.True(t, result.OK, "%s: %s", name, result.Message)
 		wanted, ok := themeValue(f.text(), keyName)
 		assert.True(t, ok, name)
-		assert.Contains(t, []string{"catppuccin-latte", "tokyo-night-day"}, wanted, name)
+		assert.Contains(t, []string{herdrDefaultLightTheme, "tokyo-night-day"}, wanted, name)
 		result, err = f.managed.Remove()
 		require.NoError(t, err, name)
 		require.True(t, result.OK, name)

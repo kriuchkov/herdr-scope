@@ -295,8 +295,13 @@ func (m *Managed) sideOf(text string) themeSide {
 	return themeSide{appearance: ports.AppearanceDark}
 }
 
-// herdrDefaultTheme is the theme Herdr runs with no [theme] name.
-const herdrDefaultTheme = "catppuccin"
+// herdrDefaultTheme is the theme Herdr runs with no [theme] name;
+// herdrDefaultLightTheme is its light side, what the appearance switch picks
+// for light with no light_name set.
+const (
+	herdrDefaultTheme      = "catppuccin"
+	herdrDefaultLightTheme = "catppuccin-latte"
+)
 
 // lightThemes are Herdr's light built-ins under every name it accepts for
 // them (canonical_theme_name); every other name, unknown ones included —
@@ -304,7 +309,7 @@ const herdrDefaultTheme = "catppuccin"
 // sidebar block is handed the side it picks, never the theme's name.
 func lightThemes() []string {
 	return []string{
-		"catppuccin-latte", "latte", "light",
+		herdrDefaultLightTheme, "latte", "light",
 		"tokyo-night-day", "tokyo-day", "tokyonight-day",
 		"gruvbox-light",
 		"one-light", "onelight",
@@ -518,7 +523,7 @@ func (m *Managed) ApplyAppearance(appearance ports.Appearance) (ports.ManagedRes
 	if err != nil || !exists {
 		return ports.ManagedResult{Message: "herdr: config.toml not found"}, err
 	}
-	key, fallback := "light_name", "catppuccin-latte"
+	key, fallback := "light_name", herdrDefaultLightTheme
 	if appearance == ports.AppearanceDark {
 		key, fallback = "dark_name", "catppuccin"
 	}
