@@ -9,11 +9,15 @@ import (
 // WriteAtomic replaces path with data so a reader never sees a half-written
 // file: write a sibling temporary file, fsync it, rename it over the target,
 // fsync the directory. A symlinked path (a file kept in a dotfiles repo) is
-// written at its target, so the link survives.
+// written at its target, so the link survives. perm is for a file this call
+// creates: one that exists keeps the mode its owner gave it.
 func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 	target := path
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		target = resolved
+	}
+	if info, err := os.Stat(target); err == nil {
+		perm = info.Mode().Perm()
 	}
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o700); err != nil {

@@ -25,6 +25,12 @@ func (w *Writer) markTabs(ctx context.Context, now time.Time, marks []domain.Tab
 		mark := ""
 		if m.Waiting != "" {
 			mark = w.presentation.Glyphs.State(m.Waiting)
+			// A mark must come off again by its shape alone. A glyph the user
+			// chose that would read as part of the name — a word, a blank —
+			// marks rows only; tabs get the plain one.
+			if !domain.IsTabMark(mark) {
+				mark = textStateGlyph(m.Waiting)
+			}
 		}
 		want := domain.TabLabel(m.Name, mark)
 		current := m.Label

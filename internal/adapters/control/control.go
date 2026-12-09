@@ -1,5 +1,5 @@
 // Package control is the daemon's local control channel and its instance
-// lock. Binding the endpoint is atomic, so whoever owns it is the daemon; a
+// lock. Whoever holds the endpoint's lock and has bound it is the daemon; a
 // pid file cannot say that (a recycled pid looks alive). One JSON line per
 // connection in, one JSON line back. Local only: a Unix socket owned by the
 // user, or a named pipe on Windows — never a network listener.
@@ -27,7 +27,10 @@ const (
 	defaultTimeout = 1500 * time.Millisecond
 	// ioTimeout bounds one connection inside the server.
 	ioTimeout = 30 * time.Second
-	maxLine   = 1 << 20
+	// maxRequest is the longest request line; a longer one is a bad request.
+	maxRequest = 4096
+	// drain bounds how long Serve waits for answers on their way out.
+	drain = 2 * time.Second
 )
 
 // Client implements ports.DaemonControl.
@@ -82,16 +85,34 @@ func (c Client) Request(ctx context.Context, request ports.ControlRequest) (port
 // Server implements ports.ControlServer on a bound endpoint.
 type Server struct {
 	listener net.Listener
-	once     sync.Once
+	// release drops the instance lock.
+	release func()
+	once    sync.Once
 }
 
-// Listen binds the endpoint. A bind that fails because the endpoint exists is
-// settled by asking it: a live owner answers (ErrAlreadyRunning), a corpse —
-// a stale Unix socket after a crash — does not and is reclaimed.
+// Listen takes the endpoint's instance lock and binds it; the lock is held
+// until Close. A bind that fails because the endpoint exists is settled by
+// asking it: a live owner answers (ErrAlreadyRunning) — a daemon from before
+// the lock, or on a file system without one — and a corpse, a stale Unix
+// socket after a crash, does not and is reclaimed. Under the lock, that check
+// and the reclaim are one step no second daemon can cut into.
 func Listen(ctx context.Context, endpoint string) (*Server, error) {
+	release, busy := hold(endpoint)
+	if busy {
+		return nil, ErrAlreadyRunning
+	}
+	listener, err := bind(ctx, endpoint)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return &Server{listener: listener, release: release}, nil
+}
+
+func bind(ctx context.Context, endpoint string) (net.Listener, error) {
 	listener, err := listen(endpoint)
 	if err == nil {
-		return &Server{listener: listener}, nil
+		return listener, nil
 	}
 	if _, pingErr := (Client{Endpoint: endpoint}).Request(ctx, ports.ControlRequest{Cmd: ports.ControlPing}); pingErr == nil {
 		return nil, ErrAlreadyRunning
@@ -99,17 +120,29 @@ func Listen(ctx context.Context, endpoint string) (*Server, error) {
 	if !reclaim(endpoint) {
 		return nil, fmt.Errorf("control: listen %s: %w", endpoint, err)
 	}
-	listener, err = listen(endpoint)
-	if err != nil {
+	if listener, err = listen(endpoint); err != nil {
 		return nil, fmt.Errorf("control: listen %s: %w", endpoint, err)
 	}
-	return &Server{listener: listener}, nil
+	return listener, nil
 }
 
-// Serve answers requests until ctx ends.
+// Serve answers requests until ctx ends, and returns once the answers under
+// way have gone out: the last of them is the reply to the stop that ended it.
 func (s *Server) Serve(ctx context.Context, handler ports.ControlHandler) error {
 	stop := context.AfterFunc(ctx, s.Close)
 	defer stop()
+	var answers sync.WaitGroup
+	defer func() {
+		done := make(chan struct{})
+		go func() {
+			answers.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(drain):
+		}
+	}()
 	for {
 		conn, err := s.listener.Accept()
 		if err != nil {
@@ -118,17 +151,18 @@ func (s *Server) Serve(ctx context.Context, handler ports.ControlHandler) error 
 			}
 			return fmt.Errorf("control: accept: %w", err)
 		}
-		go answer(ctx, conn, handler)
+		answers.Go(func() { answer(ctx, conn, handler) })
 	}
 }
 
 func answer(ctx context.Context, conn net.Conn, handler ports.ControlHandler) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(ioTimeout))
-	reader := bufio.NewReaderSize(conn, 4096)
+	// ReadSlice fails on a line that does not fit the buffer.
+	reader := bufio.NewReaderSize(conn, maxRequest)
 	raw, err := reader.ReadSlice('\n')
 	reply := ports.ControlReply{Error: "bad_request"}
-	if err == nil && len(raw) < maxLine {
+	if err == nil {
 		var request wireRequest
 		if json.Unmarshal(raw, &request) == nil {
 			reply = handler(ctx, ports.ControlRequest(request))
@@ -141,9 +175,12 @@ func answer(ctx context.Context, conn net.Conn, handler ports.ControlHandler) {
 	_, _ = conn.Write(append(line, '\n'))
 }
 
-// Close releases the endpoint.
+// Close releases the endpoint, then the lock on it.
 func (s *Server) Close() {
-	s.once.Do(func() { _ = s.listener.Close() })
+	s.once.Do(func() {
+		_ = s.listener.Close()
+		s.release()
+	})
 }
 
 var (

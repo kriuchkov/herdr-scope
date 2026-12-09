@@ -37,6 +37,9 @@ type ControlRequest struct {
 	// Workspace is the one a fold is for: the focused one, as the caller saw
 	// it; empty leaves it to the focus the daemon tracks.
 	Workspace domain.WorkspaceID
+	// Reapply marks a view request that re-installs the order in force — the
+	// startup hook's — so it is applied and not recorded as a choice.
+	Reapply bool
 }
 
 // ControlReply is the daemon's answer.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -204,4 +205,25 @@ func TestWriteAtomicFollowsSymlinksAndLeavesNoTemporaries(t *testing.T) {
 	for _, e := range entries {
 		assert.False(t, strings.HasSuffix(e.Name(), ".tmp"), "a temporary file was left behind")
 	}
+}
+
+// Herdr's config.toml is the user's file: rewriting it must not turn a 0644
+// file into a 0600 one. perm only applies to a file the write creates.
+func TestWriteAtomicKeepsTheModeOfAFileThatExists(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no permission bits to keep")
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte("old"), 0o600))
+	require.NoError(t, os.Chmod(path, 0o644))
+	require.NoError(t, WriteAtomic(path, []byte("new"), 0o600))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+
+	created := filepath.Join(t.TempDir(), "state.json")
+	require.NoError(t, WriteAtomic(created, []byte("{}"), 0o600))
+	info, err = os.Stat(created)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 }

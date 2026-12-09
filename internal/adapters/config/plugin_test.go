@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -318,7 +319,7 @@ func TestSaveWritesOnlyChangesAndKeepsComments(t *testing.T) {
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
 	text := string(raw)
-	assert.Contains(t, text, "# my settings\ngroup_gap = false\n")
+	assert.Contains(t, text, "# my settings\ngroup_gap = false # keep\n", "the comment beside a changed value stays")
 	assert.Contains(t, text, "done_hold = 15\n", "seconds are written as a number")
 	assert.Contains(t, text, `worktree_mark = "\uE725"`, "a private-use mark is written visibly")
 	assert.Contains(t, text, "# fills\nactive_row_bg_dark = \"#414868\"\nactive_row_bg_light = \"\"\n")
@@ -366,4 +367,120 @@ func TestFieldsRoundTrip(t *testing.T) {
 	f, _ = fieldByName("colors.active_row_bg_dark")
 	assert.Equal(t, "#232636", f.Default(s))
 	assert.Equal(t, "U+F418", Codepoint("\uF418"))
+}
+
+func saved(t *testing.T, text string, change func(*ports.Settings)) (string, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+	file := NewPluginFile(path, plainWrite)
+	s, _, err := file.Load(context.Background())
+	require.NoError(t, err)
+	if change != nil {
+		change(&s)
+	}
+	err = file.Save(context.Background(), s)
+	raw, readErr := os.ReadFile(path)
+	require.NoError(t, readErr)
+	return string(raw), err
+}
+
+// Every spelling TOML allows for a key the popup edits: the save must change
+// that line, not add a second one — a doubled key is a file that no longer
+// parses, and one that reads as all defaults.
+func TestSaveEditsAKeyHoweverItIsSpelt(t *testing.T) {
+	for text, want := range map[string]string{
+		"[display] # look\nvariant = \"text\"\n":                          "[display] # look\nvariant = \"none\"\n",
+		"[display]\n  variant = \"text\"\n":                               "[display]\n  variant = \"none\"\n",
+		"  variant = \"text\"\n":                                          "  variant = \"none\"\n",
+		"display.variant = \"text\"\n":                                    "display.variant = \"none\"\n",
+		"\"variant\" = \"text\"\n":                                        "\"variant\" = \"none\"\n",
+		"variant='text'\n":                                                "variant=\"none\"\n",
+		"variant = \"text\" # keep text\r\nblocked_hold = true\r\n":       "variant = \"none\" # keep text\r\nblocked_hold = true\r\n",
+		"[ display ]\nvariant = \"text\"\n\n[colors]\n":                   "[ display ]\nvariant = \"none\"\n\n[colors]\n",
+		"note = \"\"\"\nvariant = \"font\"\n\"\"\"\nvariant = \"text\"\n": "note = \"\"\"\nvariant = \"font\"\n\"\"\"\nvariant = \"none\"\n",
+	} {
+		got, err := saved(t, text, func(s *ports.Settings) { s.Presentation.Variant = ports.VariantNone })
+		require.NoError(t, err, "%q", text)
+		assert.Equal(t, want, got)
+		s, warnings := Parse(got)
+		assert.Empty(t, warnings, "%q", got)
+		assert.Equal(t, ports.VariantNone, s.Presentation.Variant, "%q", got)
+	}
+}
+
+func TestSaveAddsKeysWhereTheTableIs(t *testing.T) {
+	dark := func(s *ports.Settings) {
+		s.Presentation.ActiveRowBgDark = ports.ColorOverride{Set: true, Value: "#000000"}
+	}
+	for text, want := range map[string]string{
+		"[colors] # fills\nactive_row_bg_light = \"#fff\"\n\n[observer]\nheartbeat_interval = \"30s\"\n": "[colors] # fills\nactive_row_bg_light = \"#fff\"\nactive_row_bg_dark = \"#000000\"\n\n[observer]\nheartbeat_interval = \"30s\"\n",
+		"colors.active_row_bg_light = \"#fff\"\n\n[observer]\nheartbeat_interval = \"30s\"\n":            "colors.active_row_bg_light = \"#fff\"\ncolors.active_row_bg_dark = \"#000000\"\n\n[observer]\nheartbeat_interval = \"30s\"\n",
+		"[observer]\nheartbeat_interval = \"30s\"\n":                                                     "[observer]\nheartbeat_interval = \"30s\"\n\n[colors]\nactive_row_bg_dark = \"#000000\"\n",
+	} {
+		got, err := saved(t, text, dark)
+		require.NoError(t, err, "%q", text)
+		assert.Equal(t, want, got)
+	}
+	got, err := saved(t, "[colors]\n", func(s *ports.Settings) { s.Presentation.Variant = ports.VariantNone })
+	require.NoError(t, err)
+	assert.Equal(t, "variant = \"none\"\n\n[colors]\n", got, "a top-level key goes above the first table")
+}
+
+func TestSaveThatChangesNothingLeavesTheFileAsItIs(t *testing.T) {
+	for _, text := range []string{
+		"# my settings\n[display]\nvariant = \"text\"\n",
+		"\n\nvariant = \"text\"\n",
+		"variant = \"text\"\n[observer]\nheartbeat_interval = \"30s\"\n",
+	} {
+		got, err := saved(t, text, nil)
+		require.NoError(t, err)
+		assert.Equal(t, text, got)
+	}
+}
+
+// What the line edits cannot reach is refused, with the file as it was.
+func TestSaveRefusesWhatItCannotEdit(t *testing.T) {
+	none := func(s *ports.Settings) { s.Presentation.Variant = ports.VariantNone }
+	for _, text := range []string{
+		"display = { variant = \"text\" }\n",
+		"variant = \"text\"\nbroken = \n",
+	} {
+		got, err := saved(t, text, none)
+		require.ErrorIs(t, err, domain.ErrConfiguration, "%q", text)
+		assert.Equal(t, text, got, "a refused save writes nothing")
+	}
+}
+
+func TestUnknownNamesOnlyWhatNothingReads(t *testing.T) {
+	lines := []string{
+		`render_hook = "x"`,
+		`sort = "recent"`,
+		`order = "recent"`,
+		"show_tab = true",
+		`led_glyph = "●"`,
+		`log_level = "info"`,
+	}
+	for _, field := range Fields() {
+		if !field.Virtual && field.Table == "" {
+			lines = append(lines, field.Key+" = "+field.literal(field.Get(ports.DefaultSettings())))
+		}
+	}
+	every := strings.Join(lines, "\n") +
+		"\n\n[colors]\nactive_row_bg_light = \"\"\nactive_row_bg_dark = \"\"\n\n[glyphs]\ndone = \"✔\"\n" +
+		"\n[observer]\nheartbeat_interval = \"1s\"\nreconcile_interval = \"30s\"\n"
+	_, err := decode(every)
+	require.NoError(t, err)
+	assert.Empty(t, Unknown(every), "every key Parse reads is known")
+	assert.Empty(t, Unknown("[display]\nvariant = \"text\"\nlog_level = \"debug\"\n"), "[display] holds any top-level key")
+	assert.Empty(t, Unknown(""))
+	assert.Empty(t, Unknown("broken = \n"), "a file that does not parse is Parse's to report")
+
+	assert.Equal(t, []string{
+		"colors must be a table; ignored",
+		"display.varaint is not a key Scope reads; ignored",
+		"keys is not a key Scope reads; ignored",
+		"observer.heartbeat is not a key Scope reads; ignored",
+		"varaint is not a key Scope reads; ignored",
+	}, Unknown("varaint = 1\ncolors = 2\n[display]\nvaraint = 1\n[observer]\nheartbeat = 1\n[[keys.command]]\nkey = \"x\"\n"))
 }

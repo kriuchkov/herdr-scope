@@ -54,6 +54,11 @@ type WorktreeTree struct {
 	// whose checkout is not open. Herdr draws a worktree family in its Spaces
 	// column itself; these it does not know about.
 	Folders map[WorkspaceID]WorkspaceID
+	// Kin maps a linked worktree to the first open worktree of the same
+	// repository when the checkout they were cut from is not open: with no
+	// parent to hang under, they still are one family, under one repository
+	// row. The first one stands for the family and has no entry itself.
+	Kin map[WorkspaceID]WorkspaceID
 }
 
 // ResolveWorktrees groups workspaces by repository. The member that is not a
@@ -62,7 +67,7 @@ type WorktreeTree struct {
 func ResolveWorktrees(workspaces []Workspace) WorktreeTree {
 	tree := WorktreeTree{
 		Parents: map[WorkspaceID]WorkspaceID{}, ParentLabels: map[WorkspaceID]string{},
-		Folders: map[WorkspaceID]WorkspaceID{},
+		Folders: map[WorkspaceID]WorkspaceID{}, Kin: map[WorkspaceID]WorkspaceID{},
 	}
 	byRepo := map[RepositoryID][]Workspace{}
 	var order []RepositoryID
@@ -92,6 +97,9 @@ func ResolveWorktrees(workspaces []Workspace) WorktreeTree {
 			}
 		}
 		if parent == nil {
+			for _, ws := range members[1:] {
+				tree.Kin[ws.ID] = members[0].ID
+			}
 			continue
 		}
 		for _, ws := range members {
@@ -151,6 +159,13 @@ func ResolveTree(workspaces []Workspace, nestFolders bool, home string) Worktree
 			tree.ParentLabels[child] = labels[root]
 		}
 		tree.Parents[child] = root
+	}
+	// A worktree a folder took in belongs to the folder's family now.
+	for child, first := range tree.Kin {
+		_, moved := tree.Parents[child]
+		if _, firstMoved := tree.Parents[first]; moved || firstMoved {
+			delete(tree.Kin, child)
+		}
 	}
 	return tree
 }
@@ -213,11 +228,15 @@ func within(dir, parent string) bool {
 	return next == '/' || next == '\\'
 }
 
-// Root is the root of ws's family: the workspace it hangs under, or ws
-// itself. The tree is one level deep, so one step is the whole way.
+// Root is the root of ws's family: the workspace it hangs under, the one
+// that stands for its parentless family, or ws itself. The tree is one level
+// deep, so one step is the whole way.
 func (t WorktreeTree) Root(ws WorkspaceID) WorkspaceID {
 	if parent, ok := t.Parents[ws]; ok {
 		return parent
+	}
+	if first, ok := t.Kin[ws]; ok {
+		return first
 	}
 	return ws
 }
@@ -229,7 +248,7 @@ func (t WorktreeTree) Family(ws WorkspaceID, order []WorkspaceID) []WorkspaceID 
 	root := t.Root(ws)
 	family := []WorkspaceID{root}
 	for _, id := range order {
-		if t.Parents[id] == root && id != root {
+		if id != root && t.Root(id) == root {
 			family = append(family, id)
 		}
 	}

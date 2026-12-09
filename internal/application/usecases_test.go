@@ -134,6 +134,20 @@ func TestToggleSortModeGoesThroughTheDaemon(t *testing.T) {
 	assert.Empty(t, sidebar.orders, "the daemon applied it; the client did not")
 }
 
+func TestReapplyTellsTheDaemonItChoosesNothing(t *testing.T) {
+	control := &fakeControl{reply: ports.ControlReply{OK: true, Applied: true, Mode: "recent"}}
+	store := &fakeStore{mode: domain.SortRecent, ok: true}
+	u := ToggleSortMode{Control: control, Store: store, Toggle: SortModeToggle{Sidebar: &fakeSidebar{}, Store: store}}
+	_, err := u.Execute(context.Background(), "", "", true)
+	require.NoError(t, err)
+	require.Len(t, control.requests, 1)
+	assert.True(t, control.requests[0].Reapply)
+	assert.Equal(t, domain.SortRecent, control.requests[0].Set)
+	_, err = u.Execute(context.Background(), domain.SortFlip, "", false)
+	require.NoError(t, err)
+	assert.False(t, control.requests[1].Reapply, "a key press is a choice")
+}
+
 func TestReapplyDoesNothingWhileUnconfigured(t *testing.T) {
 	control := &fakeControl{reply: ports.ControlReply{OK: true, Applied: true, Mode: "active"}}
 	sidebar := &fakeSidebar{}
@@ -282,6 +296,27 @@ func TestSetupRunsOncePerBuild(t *testing.T) {
 	assert.Equal(t, 1, fonts.installs)
 }
 
+// uninstall-font removes the font and the terminal maps. With the font gone
+// counting as setup not done, the next hook's state-start put both back.
+func TestAStampedBuildLeavesARemovedFontRemoved(t *testing.T) {
+	var calls []string
+	fonts := &fakeFonts{}
+	s := Setup{
+		Managed: fakeManaged{calls: &calls, state: ports.ManagedInstalled, ok: true},
+		Fonts:   fonts,
+		Stamp:   &fakeStamp{value: "b1", ok: true},
+		Build:   "b1",
+	}
+	assert.Empty(t, s.Ensure(context.Background(), false))
+	assert.Zero(t, fonts.installs, "the user removed it; a hook does not bring it back")
+	assert.Empty(t, calls)
+
+	assert.Contains(t, s.Ensure(context.Background(), true), "font: installed", "asking for setup does")
+	s.Build = "b2"
+	fonts.installed = 0
+	assert.Contains(t, s.Ensure(context.Background(), false), "font: installed", "and so does a new build")
+}
+
 func TestOnlyAnInstallTurnsScopeBackOn(t *testing.T) {
 	var calls []string
 	off := &fakeOff{off: true}
@@ -316,6 +351,41 @@ func (p *fakeProcess) Terminate(_ context.Context, pid int) error {
 }
 
 func noSleep(context.Context, time.Duration) bool { return true }
+
+// lateControl answers nobody until its daemon is up, after a few asks.
+type lateControl struct {
+	silent int
+	asked  int
+}
+
+func (c *lateControl) Request(context.Context, ports.ControlRequest) (ports.ControlReply, error) {
+	c.asked++
+	if c.asked <= c.silent {
+		return ports.ControlReply{}, errors.New("no daemon")
+	}
+	return ports.ControlReply{OK: true, Status: &ports.DaemonStatus{PID: 7}}, nil
+}
+
+// A start returns once its daemon answers, so the start queued behind it
+// finds a daemon and does not spawn a second one.
+func TestEnsureObserverWaitsForTheDaemonItStarted(t *testing.T) {
+	control := &lateControl{silent: 4}
+	process := &fakeProcess{}
+	notes, err := EnsureObserver{Control: control, Process: process, Sleep: noSleep}.Execute(context.Background())
+	require.NoError(t, err)
+	assert.Contains(t, notes, "daemon: started")
+	assert.Equal(t, 5, control.asked, "asked until it answered")
+
+	notes, err = EnsureObserver{Control: control, Process: process, Sleep: noSleep}.Execute(context.Background())
+	require.NoError(t, err)
+	assert.Contains(t, notes, "daemon: already running")
+	assert.Len(t, process.spawns, 1)
+
+	never := &lateControl{silent: 1 << 30}
+	_, err = EnsureObserver{Control: never, Process: process, Sleep: noSleep}.Execute(context.Background())
+	require.NoError(t, err, "a daemon that never answers is its own log's story")
+	assert.Equal(t, 1+int(startWait/exitPoll), never.asked, "the wait is bounded")
+}
 
 func TestEnsureObserver(t *testing.T) {
 	healthy := &fakeControl{reply: ports.ControlReply{OK: true, Status: &ports.DaemonStatus{PID: 7}}}

@@ -301,24 +301,24 @@ func (p Presentation) lineTokens(tokens Tokens, row domain.SidebarRow, step int6
 	}
 	// The indent belongs to whichever cell comes first: Herdr only hangs its
 	// own indent on continuation rows, and a member's row is its first.
-	var split, logoValue, prefix string
+	var split, logoValue, first string
 	switch {
 	case corner != "":
 		split = indent + corner
 		logoValue = logo
-		prefix = tab + lead
 	case logo != "":
 		logoValue = indent + logo
-		prefix = tab + lead
 	default:
-		prefix = indent + tab + lead
+		first = indent
 	}
 	tokens.set(tokenSplit, split)
 	if logoValue != "" {
 		tokens.set(p.logoToken(row.Display), logoValue)
 	}
-	if row.Title != "" {
-		tokens.set(titlePrefix+string(row.Display), prefix+row.Title)
+	// A row with no title — an agent of a kind nobody names — still says what
+	// it is doing: the question mark, the spinner, the tab it sits in.
+	if body := strings.TrimRight(tab+lead+row.Title, " "); body != "" {
+		tokens.set(titlePrefix+string(row.Display), first+body)
 	}
 }
 

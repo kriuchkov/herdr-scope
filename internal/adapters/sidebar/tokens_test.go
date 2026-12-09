@@ -538,3 +538,41 @@ func TestIdleLogosTakeTheirTitlesColour(t *testing.T) {
 	assert.Empty(t, val(t, tokens, "space_logo_other"))
 	assert.Equal(t, "✦ gemini Λ codex", val(t, tokens, "space_logo_idle"), "vendors with nothing going on share a grey cell")
 }
+
+// A scenario without a start replays from the zero time, whose animation
+// step is negative: the frame index was too, and render panicked.
+func TestSpinnerBeforeTheEpoch(t *testing.T) {
+	frames := spinnerFrames()
+	g := Glyphs{}
+	for step := int64(-25); step <= 25; step++ {
+		assert.Contains(t, frames, g.Spinner(step), "step %d", step)
+	}
+	assert.Equal(t, g.Spinner(int64(len(frames))-1), g.Spinner(-1), "the cycle runs on through zero")
+
+	row := domain.SidebarRow{Agent: "a1", Pane: "w1:p1", Workspace: "w1", Kind: "claude", Display: domain.DisplayWorking, Title: "x"}
+	v, group := rowView(row, true)
+	v.At = time.Time{}.Add(1300 * time.Millisecond)
+	assert.NotPanics(t, func() { textPresentation().PaneTokens(v, group, 0) })
+}
+
+// An agent of a kind nobody names has no title. In the classic layout the
+// row then went out as a logo alone: no question mark, no spinner, no ✓.
+func TestAClassicRowWithoutATitleKeepsItsState(t *testing.T) {
+	for _, state := range []domain.DisplayState{domain.DisplayBlocked, domain.DisplayWorking, domain.DisplayDone} {
+		row := domain.SidebarRow{Agent: "a1", Pane: "w1:p1", Workspace: "w1", Kind: "newvendor", Display: state}
+		v, group := rowView(row, true)
+		classic := textPresentation().PaneTokens(v, group, 0)
+		compact := compactPresentation().PaneTokens(v, group, 0)
+		assert.NotEmpty(t, val(t, classic, titlePrefix+string(state)), "%s", state)
+		assert.Contains(t, val(t, compact, titlePrefix+string(state)), val(t, classic, titlePrefix+string(state)),
+			"the classic cell is what the compact line ends in")
+	}
+	row := domain.SidebarRow{Agent: "a1", Pane: "w1:p1", Workspace: "w1", Kind: "newvendor", Display: domain.DisplayIdle, TabLabel: "api"}
+	v, group := rowView(row, true)
+	assert.Equal(
+		t,
+		"api",
+		val(t, textPresentation().PaneTokens(v, group, 0), titlePrefix+string(domain.DisplayIdle)),
+		"nor does the tab's name go",
+	)
+}

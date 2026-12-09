@@ -200,7 +200,7 @@ func (i *Installer) PatchFonts(paths []string, dir string) ([]string, error) {
 		}
 		notes = append(notes, fmt.Sprintf("font: %s -> %s (%q, %d icons)", filepath.Base(path), target, patched.Family, patched.Icons))
 		if install {
-			notes = append(notes, i.register(target, patched.Family)...)
+			notes = append(notes, i.register(target, patched.Full)...)
 		}
 	}
 	return notes, nil
@@ -283,15 +283,17 @@ func (i *Installer) target() (string, []byte, error) {
 	return filepath.Join(i.UserFontDir(), baseName+"-"+hex.EncodeToString(sum[:4])+".ttf"), data, nil
 }
 
-// register tells the platform about target, a face of family. A helper that
-// fails is a note, not a failed install: the file is in place and a terminal
-// restart or a second run may be all it takes.
-func (i *Installer) register(target, family string) []string {
+// register tells the platform about target, the face called name — the
+// face's own name, not its family's: Windows keeps one registry value per
+// face, and a family's Bold registered under the family's name replaced its
+// Regular. A helper that fails is a note, not a failed install: the file is
+// in place and a terminal restart or a second run may be all it takes.
+func (i *Installer) register(target, name string) []string {
 	switch i.opts.GOOS {
 	case goosWindows:
 		// Re-pointing the value is how a rebuilt font takes over while a
 		// terminal still locks the old file.
-		value := family + " (TrueType)"
+		value := name + " (TrueType)"
 		if _, err := i.opts.Run(helperReg, "add", regKey, "/v", value, "/t", "REG_SZ", "/d", target, "/f"); err != nil {
 			return []string{"font: registry write failed: " + err.Error()}
 		}

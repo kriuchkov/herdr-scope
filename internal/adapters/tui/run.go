@@ -8,12 +8,18 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 )
 
 // readBufferSize holds a key press or a modest paste in one read.
 const readBufferSize = 256
+
+// escapeWait is how long a lone ESC waits for the rest of a sequence before
+// it is the Escape key. A terminal sends a sequence in one write, so the rest
+// is at most a read away.
+const escapeWait = 50 * time.Millisecond
 
 // Run is the popup on a terminal: raw mode, one frame per key press and per
 // resize, until a quit. The terminal is restored however Run ends, a panic
@@ -52,6 +58,19 @@ func Run(ctx context.Context, in, out *os.File, deps Deps) error {
 		fmt.Fprint(out, strings.ReplaceAll(popup.Render(cols, rows), "\n", "\r\n"))
 	}
 	draw()
+	var split keySplitter
+	var cut <-chan time.Time
+	// press hands the keys on and reports a quit.
+	press := func(pressed []string) bool {
+		for _, key := range pressed {
+			if popup.Key(ctx, key) {
+				fmt.Fprint(out, clearScreen)
+				return true
+			}
+		}
+		draw()
+		return false
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -63,18 +82,24 @@ func Run(ctx context.Context, in, out *os.File, deps Deps) error {
 				return nil
 			}
 			return fmt.Errorf("settings: read keys: %w", err)
-		case key := <-keys:
-			if popup.Key(ctx, key) {
-				fmt.Fprint(out, clearScreen)
+		case chunk := <-keys:
+			if press(split.feed(chunk)) {
 				return nil
 			}
-			draw()
+			cut = nil
+			if split.pending() {
+				cut = time.After(escapeWait)
+			}
+		case <-cut:
+			cut = nil
+			if press(split.flush()) {
+				return nil
+			}
 		}
 	}
 }
 
-// readKeys hands each read on as one key: an
-// escape sequence arrives whole, and a paste arrives as one string to type.
+// readKeys hands each read on as it came; keySplitter cuts it into keys.
 // A read in progress cannot be interrupted, so the goroutine outlives Run
 // until the next byte arrives or the process exits; done only stops it from
 // handing that byte on.

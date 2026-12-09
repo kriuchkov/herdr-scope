@@ -182,15 +182,29 @@ func configCommand(runtime func() *Runtime) *cobra.Command {
 				path = runtime().Paths.PluginConfig()
 			}
 			raw, err := os.ReadFile(path)
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
+			// Only the plugin's own file may be missing: that is the defaults.
+			// A file that was named and is not there is a mistyped path.
+			missing := false
+			if file == "" && errors.Is(err, os.ErrNotExist) {
+				missing, err = true, nil
+			}
+			if err != nil {
 				return fmt.Errorf("read %s: %w", path, err)
 			}
 			settings, warnings := config.Parse(string(raw))
+			warnings = append(warnings, config.Unknown(string(raw))...)
 			for _, w := range warnings {
 				fmt.Fprintln(cmd.OutOrStdout(), "warning:", w)
 			}
-			if err = settings.Validate(); err != nil || len(warnings) > 0 {
-				return fmt.Errorf("%s: %d problem(s)", path, max(1, len(warnings)))
+			if err = settings.Validate(); err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+			if len(warnings) > 0 {
+				return fmt.Errorf("%s: %d problem(s)", path, len(warnings))
+			}
+			if missing {
+				fmt.Fprintln(cmd.OutOrStdout(), path+": no file, the defaults apply")
+				return nil
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), path+": ok")
 			return nil

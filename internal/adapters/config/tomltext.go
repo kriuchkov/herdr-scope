@@ -9,55 +9,6 @@ import (
 	"strings"
 )
 
-// tableSpan slices `[table]` and its bare keys out of text: from the header
-// to the next header or the end.
-type tableSpan struct {
-	head, body, tail string
-}
-
-func findTable(text, table string) (tableSpan, bool) {
-	header := regexp.MustCompile(`(?m)^\[` + regexp.QuoteMeta(table) + `\]\s*$`)
-	loc := header.FindStringIndex(text)
-	if loc == nil {
-		return tableSpan{}, false
-	}
-	start := loc[0]
-	rest := text[start+1:]
-	next := regexp.MustCompile(`(?m)^\[`).FindStringIndex(rest)
-	if next == nil {
-		return tableSpan{head: text[:start], body: text[start:]}, true
-	}
-	end := start + 1 + next[0]
-	return tableSpan{head: text[:start], body: text[start:end], tail: text[end:]}, true
-}
-
-// themeValue is the double-quoted value of a bare key in Herdr's `[theme]`.
-func themeValue(text, key string) (string, bool) {
-	span, ok := findTable(text, tableTheme)
-	if !ok {
-		return "", false
-	}
-	m := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `\s*=\s*"([^"]+)"`).FindStringSubmatch(span.body)
-	if m == nil {
-		return "", false
-	}
-	return m[1], true
-}
-
-// themeRaw is the raw right-hand side of a bare key in `[theme]` — quotes
-// and all, minus a trailing comment — so it can be written back verbatim.
-func themeRaw(text, key string) (string, bool) {
-	span, ok := findTable(text, tableTheme)
-	if !ok {
-		return "", false
-	}
-	m := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `\s*=\s*(.*)$`).FindStringSubmatch(span.body)
-	if m == nil {
-		return "", false
-	}
-	return strings.TrimSpace(regexp.MustCompile(`\s+#.*$`).ReplaceAllString(m[1], "")), true
-}
-
 // edit is one key edit: a verbatim TOML value, or Delete.
 type edit struct {
 	Key    string
@@ -65,94 +16,94 @@ type edit struct {
 	Delete bool
 }
 
-// editTable rewrites bare keys in `[table]`; false when the table is absent.
-// Only uncommented assignments at the start of a line count: Herdr's file
-// ships with a commented template of every key.
-func editTable(text, table string, edits []edit) (string, bool) {
-	span, ok := findTable(text, table)
-	if !ok {
-		return text, false
-	}
-	return span.head + applyEdits(span.body, edits) + span.tail, true
-}
-
-func applyEdits(body string, edits []edit) string {
-	for _, e := range edits {
-		key := regexp.QuoteMeta(e.Key)
-		if e.Delete {
-			body = replaceFirst(regexp.MustCompile(`(?m)^`+key+`\s*=.*\n?`), body, "")
-			continue
+// findFence locates a block by its marker lines: from the start of the start
+// marker to the end of the end marker, its line ending left out. Both markers
+// must be lines of their own — one quoted in a comment or a string is not a
+// marker — and a start marker whose end marker is gone fences nothing.
+func findFence(text, start, end string) (int, int, bool) {
+	from, offset := -1, 0
+	for line := range strings.SplitAfterSeq(text, "\n") {
+		content := strings.TrimSuffix(line, "\n")
+		switch marker := strings.TrimRight(content, " \t\r"); {
+		case from < 0 && marker == start:
+			from = offset
+		case from >= 0 && marker == end:
+			return from, offset + len(content), true
 		}
-		line := e.Key + " = " + e.Value
-		pattern := regexp.MustCompile(`(?m)^` + key + `\s*=.*$`)
-		if pattern.MatchString(body) {
-			body = replaceFirst(pattern, body, line)
-		} else {
-			body = strings.TrimRight(body, "\n") + "\n" + line + "\n"
-		}
+		offset += len(line)
 	}
-	return body
+	return 0, 0, false
 }
 
-// replaceFirst replaces the first match literally — a value may carry `$`.
-func replaceFirst(re *regexp.Regexp, text, replacement string) string {
-	loc := re.FindStringIndex(text)
-	if loc == nil {
-		return text
-	}
-	return text[:loc[0]] + replacement + text[loc[1]:]
+// hasFence reports whether text holds the block the markers fence.
+func hasFence(text, start, end string) bool {
+	_, _, ok := findFence(text, start, end)
+	return ok
 }
 
-// editTopLevel rewrites bare keys before the first table header; new keys are
-// appended to that region so they never land inside a table by accident.
-func editTopLevel(text string, edits []edit) string {
-	first := regexp.MustCompile(`(?m)^\[`).FindStringIndex(text)
-	head, tail := text, ""
-	if first != nil {
-		head, tail = text[:first[0]], text[first[0]:]
+// newlinesBefore widens a span's start over the newlines in front of it, up
+// to limit of them.
+func newlinesBefore(text string, at, limit int) int {
+	for n := 0; at > 0 && text[at-1] == '\n' && n < limit; n++ {
+		at--
 	}
-	head = applyEdits(head, edits)
-	if tail != "" && !strings.HasSuffix(head, "\n\n") {
-		head = strings.TrimRight(head, "\n") + "\n\n"
-	}
-	return strings.TrimLeft(head, "\n") + tail
+	return at
 }
 
-// upsertTail replaces the block between the start and end marker lines, or
-// appends it at the end of the file.
+// upsertTail replaces the block between the start and end marker lines where
+// it stands, or appends it at the end of the file after a blank line. The
+// file's own ending is left as it is — a last line without a newline stays
+// the last thing before the blank line, and the block then ends the file
+// without one too — so dropBlock can give the text back to the byte.
 func upsertTail(text, start, end, body string) string {
-	pattern := regexp.MustCompile(`\n*` + regexp.QuoteMeta(start) + `[\s\S]*?` + regexp.QuoteMeta(end))
-	if pattern.MatchString(text) {
-		return replaceFirst(pattern, text, "\n\n"+body)
+	if from, to, ok := findFence(text, start, end); ok {
+		return text[:from] + body + text[to:]
 	}
-	return strings.TrimRight(text, "\n") + "\n\n" + body + "\n"
+	switch {
+	case text == "":
+		return body + "\n"
+	case strings.HasSuffix(text, "\n"):
+		return text + "\n" + body + "\n"
+	}
+	return text + "\n\n" + body
 }
 
-// dropBlock removes the block between the markers and the blank lines
-// upsertTail put around it, so an append followed by a drop gives back the
-// text it started from.
+// dropBlock removes the block between the markers and what upsertTail put
+// around it — the blank line in front and the newline behind, or both
+// newlines in front of a block that ends the file without one — so an append
+// followed by a drop gives back the text it started from, whatever order
+// several blocks go in.
 func dropBlock(text, start, end string) string {
-	pattern := regexp.MustCompile(`\n*` + regexp.QuoteMeta(start) + `[\s\S]*?` + regexp.QuoteMeta(end) + `\n*`)
-	loc := pattern.FindStringIndex(text)
-	if loc == nil {
+	from, to, ok := findFence(text, start, end)
+	if !ok {
 		return text
 	}
-	replacement := "\n\n"
-	switch {
-	case loc[0] == 0:
-		replacement = ""
-	case loc[1] == len(text):
-		replacement = "\n"
+	if to == len(text) {
+		const separator = 2
+		return text[:newlinesBefore(text, from, separator)]
 	}
-	return text[:loc[0]] + replacement + text[loc[1]:]
+	// to is before the end marker's own newline.
+	return text[:newlinesBefore(text, from, 1)] + text[to+1:]
 }
 
 // dropInline removes a block written inside a table (the tab-bar block, put
 // right under [ui]'s header): the block and the one newline in front of it,
 // nothing else.
 func dropInline(text, start, end string) string {
-	pattern := regexp.MustCompile(`\n?` + regexp.QuoteMeta(start) + `[\s\S]*?` + regexp.QuoteMeta(end))
-	return replaceFirst(pattern, text, "")
+	from, to, ok := findFence(text, start, end)
+	if !ok {
+		return text
+	}
+	return text[:newlinesBefore(text, from, 1)] + text[to:]
+}
+
+// replaceFence swaps the block between the markers for body, in place.
+func replaceFence(text, start, end, body string) string {
+	from, to, ok := findFence(text, start, end)
+	if !ok {
+		return text
+	}
+	return text[:from] + body + text[to:]
 }
 
 // filler replaces what a string or comment holds that the scanner below
@@ -164,7 +115,18 @@ const filler = '·'
 // inside a string each bracket, '#', '=', '.', backslash or newline becomes
 // the filler. Quotes stay, so a quoted key is still a quoted key. One pass
 // over characters, because TOML strings do not respect lines.
-func neutralize(text string) string {
+func neutralize(text string) string { return inert(text, false) }
+
+// held opens a line that starts inside a multi-line string.
+const held = "\x00"
+
+// mask is neutralize with the file's lines kept, for a scanner that goes line
+// by line: a newline inside a multi-line string stays a newline, and the line
+// after it starts with held. Outside comments a masked line has as many
+// characters as the line it stands for.
+func mask(text string) string { return inert(text, true) }
+
+func inert(text string, lines bool) string {
 	runes := []rune(text)
 	var out strings.Builder
 	i := 0
@@ -180,15 +142,16 @@ func neutralize(text string) string {
 			if single && c == '\n' {
 				break
 			}
-			if escapes && c == '\\' {
+			switch {
+			case lines && c == '\n':
+				out.WriteString("\n" + held)
+			case escapes && c == '\\' && i+1 < len(runes) && (!lines || runes[i+1] != '\n'):
+				// The escaped character goes with it, except a line end mask keeps.
+				out.WriteString(string(filler) + string(filler))
+				i++
+			case strings.ContainsRune("[]#=.\\\r\n", c):
 				out.WriteRune(filler)
-				out.WriteRune(filler)
-				i += 2
-				continue
-			}
-			if strings.ContainsRune("[]#=.\\\r\n", c) {
-				out.WriteRune(filler)
-			} else {
+			default:
 				out.WriteRune(c)
 			}
 			i++

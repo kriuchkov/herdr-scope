@@ -77,11 +77,14 @@ func (f Field) literal(value string) string {
 	return tomlString(value)
 }
 
-// tableColors holds the row-fill overrides; untilSeen is done_hold's
+// The plugin file's tables: tableColors holds the row-fill overrides,
+// tableDisplay may hold any top-level key. untilSeen is done_hold's
 // acknowledge-on-focus value.
 const (
-	tableColors = "colors"
-	untilSeen   = "until_seen"
+	tableColors   = "colors"
+	tableDisplay  = "display"
+	tableObserver = "observer"
+	untilSeen     = "until_seen"
 )
 
 // Virtual field keys.

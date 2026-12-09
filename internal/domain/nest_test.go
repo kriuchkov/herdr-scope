@@ -241,3 +241,38 @@ func nestedInput(s *scenario) SidebarView {
 		Workspaces: s.workspaces, Tabs: s.tabs, Agents: s.agents,
 	})
 }
+
+// reorder_workspaces sorts whole families, and kept each in the order Herdr
+// had it: a folder opened before its parent stayed above it, out from under
+// the corner that hangs it there — and the order was final, so it stayed.
+func TestWorkspaceOrderKeepsANestedFolderUnderItsParent(t *testing.T) {
+	workspaces := []Workspace{folder("api", "/p/acme/api"), folder("notes", "/p/notes"), folder("acme", "/p/acme")}
+	s := &scenario{workspaces: workspaces}
+	s.agent("api", "t1", "p1", 1, DisplayIdle).agent("notes", "t1", "p1", 5, DisplayIdle).agent("acme", "t1", "p1", 9, DisplayIdle)
+	tree := ResolveTree(workspaces, true, "")
+	view := func(in []Workspace) SidebarView {
+		return BuildSidebar(
+			SidebarInput{At: at(0), Mode: SortActive, Policy: DefaultDisplayPolicy(), Workspaces: in, Tabs: s.tabs, Agents: s.agents},
+		)
+	}
+
+	wanted := WorkspaceOrder(order(workspaces), view(workspaces), tree)
+	assert.Equal(t, []WorkspaceID{"acme", "api", "notes"}, wanted, "the family leads on api's activity, parent first")
+	assert.Equal(t, wanted, WorkspaceOrder(wanted, view(workspaces), tree), "applying it twice moves nothing")
+	assert.Equal(t, []WorkspaceID{"notes", "acme", "api"}, WorkspaceOrder(order(workspaces), SidebarView{}, tree),
+		"with nothing running the folder still goes under its parent, and nothing else moves")
+
+	byID := map[WorkspaceID]Workspace{}
+	for _, ws := range workspaces {
+		byID[ws.ID] = ws
+	}
+	var moved []Workspace
+	for _, id := range wanted {
+		moved = append(moved, byID[id])
+	}
+	corners := map[WorkspaceID]Corner{}
+	for _, space := range view(moved).Spaces {
+		corners[space.Workspace] = space.Corner
+	}
+	assert.Equal(t, CornerLast, corners["api"], "so the Spaces column can hang it there")
+}

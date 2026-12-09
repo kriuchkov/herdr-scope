@@ -23,6 +23,8 @@ const (
 	stallConfirm = 3 * time.Second
 	exitWait     = 3 * time.Second
 	exitPoll     = 100 * time.Millisecond
+	// startWait is how long a start waits for the daemon it spawned to answer.
+	startWait = 3 * time.Second
 )
 
 // Health is a daemon's state as its control endpoint reports it.
@@ -81,16 +83,16 @@ func (s Setup) Install(ctx context.Context, force bool) ([]string, error) {
 }
 
 // Ensure runs setup when it has not run for this build, or when forced. It
-// returns notes for the plugin log.
+// returns notes for the plugin log. A stamped build is left alone whatever is
+// missing: a font the user removed with uninstall-font stays removed, rather
+// than coming back — terminal maps and all — with the next hook.
 func (s Setup) Ensure(ctx context.Context, force bool) []string {
 	var notes []string
-	done, stamped := s.Stamp.Read()
-	fontMissing := s.Fonts != nil && !s.Fonts.Installed()
-	if !force && stamped && done == s.Build && !fontMissing {
+	if done, stamped := s.Stamp.Read(); !force && stamped && done == s.Build {
 		return notes
 	}
 	notes = append(notes, s.configure(ctx)...)
-	if fontMissing {
+	if s.Fonts != nil && !s.Fonts.Installed() {
 		installed, err := s.Fonts.Install()
 		notes = append(notes, installed...)
 		if err != nil {
@@ -203,22 +205,34 @@ func (u EnsureObserver) Execute(ctx context.Context) ([]string, error) {
 			return notes, fmt.Errorf("restart on a new build: %w", err)
 		}
 		notes = append(notes, NoteRestarted)
-		return notes, u.spawn(ctx, NoteRestarted)
+		return notes, u.spawn(ctx, NoteRestarted, sleep)
 	case HealthStalled:
 		note := fmt.Sprintf("replaced a stalled daemon: pid %d, %s", status.PID, reason)
 		if err := u.Process.Terminate(ctx, status.PID); err != nil {
 			note += " (it did not exit)"
 		}
 		notes = append(notes, note)
-		return notes, u.spawn(ctx, note)
+		return notes, u.spawn(ctx, note, sleep)
 	case HealthNone:
 	}
-	return append(notes, "daemon: started"), u.spawn(ctx, "")
+	return append(notes, "daemon: started"), u.spawn(ctx, "", sleep)
 }
 
-func (u EnsureObserver) spawn(ctx context.Context, note string) error {
+// spawn starts the daemon and waits for it to answer. Starts take turns, and
+// the next one asks the endpoint: a burst of hooks that each found nobody
+// there yet started a daemon each. One that never answers is not an error
+// here — its own log says why, and the next start tries again.
+func (u EnsureObserver) spawn(ctx context.Context, note string, sleep func(context.Context, time.Duration) bool) error {
 	if err := u.Process.Spawn(ctx, note); err != nil {
 		return fmt.Errorf("spawn daemon: %w", err)
+	}
+	for waited := time.Duration(0); waited < startWait; waited += exitPoll {
+		if health, _, _ := DaemonHealth(ctx, u.Control); health != HealthNone {
+			return nil
+		}
+		if !sleep(ctx, exitPoll) {
+			return nil
+		}
 	}
 	return nil
 }

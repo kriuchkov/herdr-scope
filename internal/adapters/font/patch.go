@@ -4,14 +4,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"slices"
+	"strings"
 )
 
 // patchedFace is a face with the icons grafted in.
 type patchedFace struct {
-	// File is the file name to install it under: its PostScript name.
+	// File is the file name to install it under: its PostScript name, made
+	// safe for a file name.
 	File string
-	// Family is what a terminal's font picker lists it as.
+	// Family is what a terminal's font picker lists it as; Full names this
+	// one face of it ("Test Mono Herdr Bold").
 	Family     string
+	Full       string
 	PostScript string
 	Icons      int
 	Data       []byte
@@ -77,16 +81,38 @@ func patch(base, icons []byte) (patchedFace, error) {
 		return patchedFace{}, err
 	}
 	face.tables["cmap"] = buildCmap(cmap, sequences)
-	face.tables["name"] = buildName(rename(names, renamed, hex.EncodeToString(sum[:4])))
+	records := rename(names, renamed, hex.EncodeToString(sum[:4]))
+	face.tables["name"] = buildName(records)
+	full := lookupName(records, nameFull)
+	if full == "" {
+		full = renamed.newPostScript
+	}
 	patchPost(face)
 	patchOS2(face, codes)
 	for _, tag := range droppedTables() {
 		delete(face.tables, tag)
 	}
 	return patchedFace{
-		File: renamed.newPostScript + ".ttf", Family: renamed.newFamily, PostScript: renamed.newPostScript,
+		File: fileName(renamed.newPostScript) + ".ttf", Family: renamed.newFamily, Full: full, PostScript: renamed.newPostScript,
 		Icons: len(codes), Data: face.bytes(),
 	}, nil
+}
+
+// fileName is a PostScript name as a file name. The specification keeps such
+// a name to plain characters; a font file may hold anything, and a name with
+// a path in it would be written wherever the path leads.
+func fileName(postScript string) string {
+	name := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			return r
+		}
+		return '_'
+	}, postScript)
+	if name = strings.TrimLeft(name, "."); name == "" {
+		return "font"
+	}
+	return name
 }
 
 // graft adds every icon to glyphs, scaled to its grid and centred on its
