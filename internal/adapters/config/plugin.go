@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -96,7 +97,7 @@ func decode(text string) (map[string]any, error) {
 
 // lookup finds a key at the top level or in [display]; [display] wins.
 func lookup(raw map[string]any, key string) any {
-	if display, ok := raw["display"].(map[string]any); ok {
+	if display, ok := raw[tableDisplay].(map[string]any); ok {
 		if v, has := display[key]; has {
 			return v
 		}
@@ -137,7 +138,7 @@ func ParseLayout(text string, layout ports.Layout) (ports.Settings, []string) {
 	if v, ok := p.str("log_level"); ok {
 		s.LogLevel = v
 	}
-	observer := table(raw, "observer")
+	observer := table(raw, tableObserver)
 	if d, ok := p.duration(observer, "observer.heartbeat_interval"); ok {
 		s.Observer.Heartbeat = clamp(&p, "observer.heartbeat_interval", d, ports.MinHeartbeat, ports.MaxHeartbeat)
 	}
@@ -437,17 +438,84 @@ func Codepoint(glyph string) string {
 	return ""
 }
 
-// Save writes only the values that differ from what the file says now, as
-// line edits: the user's comments and ordering survive. Keys go where they
-// already are ([display] when the file uses it, the top level otherwise).
-func (f *PluginFile) Save(_ context.Context, settings ports.Settings) error {
-	if err := settings.Validate(); err != nil {
-		return fmt.Errorf("%w: %w", domain.ErrConfiguration, err)
-	}
-	text, err := f.read()
+// fileOnlyKeys are the keys Parse reads that the settings popup does not
+// offer: older spellings and the ones that live only in the file.
+func fileOnlyKeys() []string {
+	return []string{"log_level", "led_glyph", "show_tab", "sort", "order", "render_hook"}
+}
+
+// Unknown lists what the file holds that nothing reads: a key nobody knows —
+// most often a misspelt one, which then silently keeps its default — or a
+// table name used for a value. Parse ignores these; `config validate` is
+// where they are said aloud.
+func Unknown(text string) []string {
+	raw, err := decode(text)
 	if err != nil {
-		return err
+		return nil
 	}
+	scalars := map[string]bool{}
+	inTable := map[string]map[string]bool{
+		tableColors: {}, tableObserver: {"heartbeat_interval": true, "reconcile_interval": true},
+	}
+	for _, field := range Fields() {
+		switch {
+		case field.Virtual:
+		case field.Table == "":
+			scalars[field.Key] = true
+		default:
+			inTable[field.Table][field.Key] = true
+		}
+	}
+	for _, key := range fileOnlyKeys() {
+		scalars[key] = true
+	}
+	var out []string
+	keys := func(t map[string]any, prefix string, known map[string]bool) {
+		for key := range t {
+			if !known[key] {
+				out = append(out, fmt.Sprintf("%s%s is not a key Scope reads; ignored", prefix, key))
+			}
+		}
+	}
+	top := map[string]any{}
+	for key, value := range raw {
+		_, isTable := value.(map[string]any)
+		switch {
+		case key == tableDisplay && isTable:
+			keys(table(raw, key), key+".", scalars)
+		case key == "glyphs" && isTable:
+			// Parse names every state it does not know.
+		case inTable[key] != nil && isTable:
+			keys(table(raw, key), key+".", inTable[key])
+		case key == tableDisplay || key == "glyphs" || inTable[key] != nil:
+			out = append(out, fmt.Sprintf("%s must be a table; ignored", key))
+		default:
+			top[key] = value
+		}
+	}
+	keys(top, "", scalars)
+	slices.Sort(out)
+	return out
+}
+
+// tableEdits are the key edits one table of the plugin's file is due.
+type tableEdits struct {
+	table string
+	edits []edit
+}
+
+func pendingCount(pending []tableEdits) int {
+	n := 0
+	for _, t := range pending {
+		n += len(t.edits)
+	}
+	return n
+}
+
+// pendingEdits are the edits that take text to settings: one per value the
+// file reads differently, each under the table the file keeps that key in
+// ([display] when the file uses it for the key, the top level otherwise).
+func pendingEdits(text string, settings ports.Settings) []tableEdits {
 	current, _ := Parse(text)
 	raw, _ := decode(text)
 	// group_gap's default follows the layout: one the file leaves unset reads
@@ -460,7 +528,7 @@ func (f *PluginFile) Save(_ context.Context, settings ports.Settings) error {
 		if !changed {
 			return
 		}
-		if _, inDisplay := table(raw, "display")[key]; inDisplay {
+		if _, inDisplay := table(raw, tableDisplay)[key]; inDisplay {
 			display = append(display, edit{Key: key, Value: value})
 			return
 		}
@@ -487,16 +555,37 @@ func (f *PluginFile) Save(_ context.Context, settings ports.Settings) error {
 		observer = append(observer, edit{Key: "reconcile_interval", Value: tomlString(settings.Observer.ReconcileInterval.String())})
 	}
 	place("log_level", tomlString(settings.LogLevel), settings.LogLevel != current.LogLevel)
+	return []tableEdits{{"", top}, {tableDisplay, display}, {tableColors, colors}, {tableObserver, observer}}
+}
 
-	next := editTopLevel(text, top)
-	for _, t := range []struct {
-		name  string
-		edits []edit
-	}{{"display", display}, {tableColors, colors}, {"observer", observer}} {
+// Save writes only the values that differ from what the file says now, as
+// line edits: the user's comments and ordering survive. Keys go where they
+// already are ([display] when the file uses it, the top level otherwise).
+//
+// The edited text is read back before it replaces the file. A file that does
+// not parse, or spells a key in a way the line edits cannot reach, is left as
+// it is and the save fails — a file Save broke would read as all defaults.
+func (f *PluginFile) Save(_ context.Context, settings ports.Settings) error {
+	if err := settings.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", domain.ErrConfiguration, err)
+	}
+	text, err := f.read()
+	if err != nil {
+		return err
+	}
+	if _, err = decode(text); err != nil {
+		return fmt.Errorf("%w: %s does not parse, fix it by hand first: %w", domain.ErrConfiguration, f.path, err)
+	}
+	pending := pendingEdits(text, settings)
+	if pendingCount(pending) == 0 {
+		return nil
+	}
+	next := text
+	for _, t := range pending {
 		if len(t.edits) == 0 {
 			continue
 		}
-		if edited, ok := editTable(next, t.name, t.edits); ok {
+		if edited, ok := editKeys(next, t.table, t.edits); ok {
 			next = edited
 			continue
 		}
@@ -504,15 +593,22 @@ func (f *PluginFile) Save(_ context.Context, settings ports.Settings) error {
 		for _, e := range t.edits {
 			lines = append(lines, e.Key+" = "+e.Value)
 		}
-		next = strings.TrimRight(next, "\n") + "\n\n[" + t.name + "]\n" + strings.Join(lines, "\n") + "\n"
+		next = strings.TrimRight(next, "\n") + "\n\n[" + t.table + "]\n" + strings.Join(lines, "\n") + "\n"
 	}
-	if next == text {
-		return nil
+	next = strings.TrimLeft(next, "\n")
+	if _, err = decode(next); err != nil {
+		return fmt.Errorf("%w: %s cannot be edited in place, change it by hand: %w", domain.ErrConfiguration, f.path, err)
+	}
+	for _, t := range pendingEdits(next, settings) {
+		if len(t.edits) > 0 {
+			return fmt.Errorf("%w: %s holds %s in a form that cannot be edited in place, change it by hand",
+				domain.ErrConfiguration, f.path, t.edits[0].Key)
+		}
 	}
 	if err = os.MkdirAll(filepath.Dir(f.path), 0o700); err != nil {
 		return fmt.Errorf("%w: %w", domain.ErrConfiguration, err)
 	}
-	if err = f.write(f.path, []byte(strings.TrimLeft(next, "\n"))); err != nil {
+	if err = f.write(f.path, []byte(next)); err != nil {
 		return fmt.Errorf("%w: write %s: %w", domain.ErrConfiguration, f.path, err)
 	}
 	return nil

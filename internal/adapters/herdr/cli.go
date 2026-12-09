@@ -11,7 +11,11 @@ import (
 	"github.com/kriuchkov/herdr-scope/internal/domain"
 )
 
-const cliTimeout = 10 * time.Second
+const (
+	cliTimeout = 10 * time.Second
+	// waitDelay is how long a killed command's output pipes are waited on.
+	waitDelay = time.Second
+)
 
 // CLI is the cold path: one-shot commands through $HERDR_BIN_PATH, for what
 // the socket does not cover or where the CLI is the documented interface.
@@ -30,6 +34,9 @@ func (c CLI) run(ctx context.Context, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Stdout = &out
 	cmd.Stderr = &out
+	// Output goes through pipes Run waits on; a child that outlives the kill
+	// and keeps one open would hold Run past its deadline for good.
+	cmd.WaitDelay = waitDelay
 	err := cmd.Run()
 	text := strings.TrimSpace(out.String())
 	if err != nil {

@@ -36,11 +36,18 @@ type RowText struct {
 	Title    string
 }
 
+// maxTabNumber bounds what reads as a tab's number, in digits: no workspace
+// holds a thousand tabs, and "2024" is a name somebody typed.
+const maxTabNumber = 3
+
 // NamedTab reports whether a tab carries a name someone gave it. Herdr labels
-// an unnamed tab with its number.
+// an unnamed tab with its number: a few digits, no leading zero.
 func NamedTab(label string) bool {
 	if label == "" {
 		return false
+	}
+	if len(label) > maxTabNumber || label[0] == '0' {
+		return true
 	}
 	for _, r := range label {
 		if r < '0' || r > '9' {

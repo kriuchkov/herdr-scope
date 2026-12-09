@@ -262,7 +262,7 @@ func TestPatchFontsRegistersOnWindows(t *testing.T) {
 	_, err := f.inst.PatchFonts([]string{writeTemp(t, testFace(t))}, "")
 	require.NoError(t, err)
 	require.Len(t, f.run.calls, 1)
-	assert.Contains(t, f.run.calls[0], "Test Mono Herdr (TrueType)")
+	assert.Contains(t, f.run.calls[0], "Test Mono Herdr Regular (TrueType)", "the value is named after the face")
 
 	out := t.TempDir()
 	f.run.calls = nil
@@ -277,4 +277,158 @@ func writeTemp(t *testing.T, data []byte) string {
 	path := filepath.Join(t.TempDir(), "face.ttf")
 	require.NoError(t, os.WriteFile(path, data, 0o644))
 	return path
+}
+
+func faceWith(t *testing.T, mutate func(f *sfnt)) []byte {
+	t.Helper()
+	f, err := parseSFNT(testFace(t))
+	require.NoError(t, err)
+	mutate(f)
+	return f.bytes()
+}
+
+func patchedNamesOf(t *testing.T, face []byte) (patchedFace, map[[2]uint16]string) {
+	t.Helper()
+	patched, err := patch(face, bundledIcons(t))
+	require.NoError(t, err)
+	out, err := parseSFNT(patched.Data)
+	require.NoError(t, err)
+	records, err := parseName(out.tables["name"])
+	require.NoError(t, err)
+	names := map[[2]uint16]string{}
+	for _, r := range records {
+		if r.platform == platformWindows {
+			names[[2]uint16{r.language, r.id}] = r.text()
+		}
+	}
+	return patched, names
+}
+
+// Windows keeps one registry value per face. Named after the family, a
+// family's Bold replaced its Regular and only the last style was installed.
+func TestPatchFontsRegistersEveryStyleOnWindows(t *testing.T) {
+	f := newFixture(t, goosWindows, nil)
+	require.NoError(t, os.WriteFile(f.source, bundledIcons(t), 0o644))
+	var paths []string
+	for _, style := range []string{"Regular", "Bold"} {
+		paths = append(paths, writeTemp(t, faceWith(t, func(face *sfnt) {
+			face.tables["name"] = buildName(testNames(map[uint16]string{
+				nameFamily: "Test Mono", 2: style, nameUnique: "Test Mono " + style + " 1.0",
+				nameFull: "Test Mono " + style, namePostScript: "TestMono-" + style,
+			}))
+		})))
+	}
+	_, err := f.inst.PatchFonts(paths, "")
+	require.NoError(t, err)
+	require.Len(t, f.run.calls, 2)
+	assert.Contains(t, f.run.calls[0], "Test Mono Herdr Regular (TrueType)")
+	assert.Contains(t, f.run.calls[1], "Test Mono Herdr Bold (TrueType)")
+}
+
+// The PostScript name is the file's name, and a font file can hold any.
+func TestAPatchedFaceIsWrittenInsideItsDirectory(t *testing.T) {
+	assert.Equal(t, "TestMonoHerdr-Regular", fileName("TestMonoHerdr-Regular"))
+	assert.Equal(t, "x-_.._.._escaped", fileName("x-/../../escaped"))
+	assert.Equal(t, "a_b_c", fileName(`a\b:c`))
+	assert.Equal(t, "font", fileName("..."))
+
+	f := newFixture(t, goosDarwin, nil)
+	require.NoError(t, os.WriteFile(f.source, bundledIcons(t), 0o644))
+	face := faceWith(t, func(face *sfnt) {
+		face.tables["name"] = buildName(testNames(map[uint16]string{
+			nameFamily: "Test Mono", 2: "Regular", nameUnique: "u", nameFull: "Test Mono Regular", namePostScript: "x-/../../escaped",
+		}))
+	})
+	root := t.TempDir()
+	out := filepath.Join(root, "a", "b")
+	_, err := f.inst.PatchFonts([]string{writeTemp(t, face)}, out)
+	require.NoError(t, err)
+	entries, err := os.ReadDir(out)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "the face landed in the directory asked for")
+	assert.NoFileExists(t, filepath.Join(root, "escaped.ttf"))
+}
+
+// A record the patch's family is not part of — another language's name, a
+// legacy family cut short — still has to change, or the patched face answers
+// to the original's name wherever that record is the one read.
+func TestPatchRenamesEveryFamilyRecord(t *testing.T) {
+	record := func(language, id uint16, text string) nameRecord {
+		return nameRecord{platform: platformWindows, encoding: 1, language: language, id: id}.with(text)
+	}
+	const english, chinese = 0x409, 0x404
+	_, names := patchedNamesOf(t, faceWith(t, func(face *sfnt) {
+		face.tables["name"] = buildName([]nameRecord{
+			record(chinese, nameFamily, "等距黑體 TC"), record(chinese, nameFull, "等距黑體 TC Regular"),
+			record(english, nameFamily, "Sara Mono TC"), record(english, 2, "Regular"),
+			record(english, nameUnique, "Sara Mono TC Regular 1.0"), record(english, nameFull, "Sara Mono TC Regular"),
+			record(english, namePostScript, "SaraMonoTC-Regular"),
+		})
+	}))
+	assert.Equal(t, "Sara Mono TC Herdr", names[[2]uint16{english, nameFamily}])
+	assert.Equal(t, "Sara Mono TC Herdr Regular", names[[2]uint16{english, nameFull}])
+	assert.Equal(t, "等距黑體 TC Herdr", names[[2]uint16{chinese, nameFamily}])
+	assert.Equal(t, "等距黑體 TC Regular Herdr", names[[2]uint16{chinese, nameFull}])
+
+	short := faceWith(t, func(face *sfnt) {
+		face.tables["name"] = buildName([]nameRecord{
+			record(english, nameFamily, "Foo Mono Cond XLt"), record(english, 2, "Regular"),
+			record(english, nameFull, "Foo Mono Condensed ExtraLight"), record(english, namePostScript, "FooMonoCondensed-ExtraLight"),
+			record(english, nameTypoFamily, "Foo Mono Condensed"), record(english, 17, "ExtraLight"),
+		})
+	})
+	patched, names := patchedNamesOf(t, short)
+	assert.Equal(t, "Foo Mono Condensed Herdr", patched.Family)
+	assert.Equal(t, "Foo Mono Cond XLt Herdr", names[[2]uint16{english, nameFamily}])
+	assert.Equal(t, "Foo Mono Condensed Herdr ExtraLight", names[[2]uint16{english, nameFull}])
+
+	again, namesAgain := patchedNamesOf(t, patched.Data)
+	assert.Equal(t, patched.Family, again.Family)
+	assert.Equal(
+		t,
+		names[[2]uint16{english, nameFamily}],
+		namesAgain[[2]uint16{english, nameFamily}],
+		"patching twice adds the suffix once",
+	)
+}
+
+// Two thousand groups that each claim all of Unicode kept the parser busy
+// for half a minute; a table's groups are in order and apart.
+func TestFormat12GroupsMustBeInOrder(t *testing.T) {
+	table := func(groups ...[3]uint32) []byte {
+		sub := make([]byte, 16+12*len(groups))
+		put16(sub, 12)
+		put32(sub[4:], uint32(len(sub)))
+		put32(sub[12:], uint32(len(groups)))
+		for g, group := range groups {
+			put32(sub[16+12*g:], group[0])
+			put32(sub[16+12*g+4:], group[1])
+			put32(sub[16+12*g+8:], group[2])
+		}
+		return sub
+	}
+	m, err := parseFormat12(table([3]uint32{'0', '9', 10}, [3]uint32{'A', 'B', 30}))
+	require.NoError(t, err)
+	assert.Equal(t, uint16(11), m['1'])
+	assert.Equal(t, uint16(31), m['B'])
+
+	whole := make([][3]uint32, 2000)
+	for g := range whole {
+		whole[g] = [3]uint32{0, 0x10FFFF, 1}
+	}
+	_, err = parseFormat12(table(whole...))
+	require.Error(t, err)
+	_, err = parseFormat12(table([3]uint32{'9', '0', 1}))
+	require.Error(t, err, "a group that ends before it starts")
+}
+
+func TestReadFaceTablesDoesNotTrustALength(t *testing.T) {
+	header := make([]byte, 12+16)
+	put32(header, sfntTrueType)
+	put16(header[4:], 1)
+	copy(header[12:], "name")
+	put32(header[20:], 28)
+	put32(header[24:], 0x7FFFFFFF)
+	_, err := readFaceTables(writeTemp(t, header), "name")
+	require.Error(t, err, "a table longer than its file is not read, nor allocated for")
 }

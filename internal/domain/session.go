@@ -72,11 +72,13 @@ func (s *AgentSession) Observe(agent Agent, now time.Time, policy DisplayPolicy)
 	s.place(agent, now)
 	s.stamp(agent, now)
 
-	// Recently working and now idle/done? Treat it as still working until the
-	// grace window has elapsed: a real turn end survives it, a detector blip
-	// does not. Blocked bypasses it — a question must show at once.
+	// Working a moment ago and now idle/done? Treat it as still working until
+	// the grace window has elapsed: a real turn end survives it, a detector
+	// blip does not. Blocked bypasses it — a question must show at once. Only
+	// work this instance saw counts: a stamp read from the record or recovered
+	// from the agent's own session says when, not that a turn is in progress.
 	status := agent.Status
-	graced := status.settled() && s.observed && s.inGrace(now, policy)
+	graced := status.settled() && s.previous == StatusWorking && s.inGrace(now, policy)
 	if graced {
 		status = StatusWorking
 	}
@@ -92,14 +94,21 @@ func (s *AgentSession) Observe(agent Agent, now time.Time, policy DisplayPolicy)
 	if s.observed && s.previous == StatusWorking && status.settled() {
 		s.Done = newCompletionMarker(now, policy.DoneHold)
 	}
+	// What the pane shows is a witness only on the first frame: from then on
+	// it is this instance's own writing, read back a list late. A mark dropped
+	// here would come back from it on the next frame and stay.
+	var showing DisplayState
+	if !s.observed {
+		showing = agent.Showing
+	}
 	s.previous = status
 	s.observed = true
 	s.LastStatus = status
 
-	s.holdBlocked(agent, status, now, policy)
+	s.holdBlocked(agent, status, showing, now, policy)
 
 	// Re-adopt a ✓ this instance never set: it outlived the record.
-	if policy.DoneHold.UntilSeen && s.Done == nil && agent.Showing == DisplayDone && agent.Status != StatusWorking {
+	if policy.DoneHold.UntilSeen && s.Done == nil && showing == DisplayDone && agent.Status != StatusWorking {
 		s.Done = &CompletionMarker{SetAt: now, UntilSeen: true}
 	}
 
@@ -142,7 +151,8 @@ func (s *AgentSession) inGrace(now time.Time, policy DisplayPolicy) bool {
 // holdBlocked keeps a question's mark until the agent works again. Herdr
 // recognises blocked from the shape of the dialog on screen, so focusing or
 // redrawing the pane can lose the shape while the question still waits.
-func (s *AgentSession) holdBlocked(agent Agent, status AgentStatus, now time.Time, policy DisplayPolicy) {
+// showing is what the pane showed before this instance wrote to it.
+func (s *AgentSession) holdBlocked(agent Agent, status AgentStatus, showing DisplayState, now time.Time, policy DisplayPolicy) {
 	if !policy.BlockedHold {
 		s.Blocked = nil
 		return
@@ -158,7 +168,7 @@ func (s *AgentSession) holdBlocked(agent Agent, status AgentStatus, now time.Tim
 		// the question was answered, not a misread screen.
 		agent.Authoritative && status == StatusIdle:
 		s.Blocked = nil
-	case s.Blocked == nil && agent.Showing == DisplayBlocked:
+	case s.Blocked == nil && showing == DisplayBlocked:
 		// Outlived the record. Whether it had worked is unknowable, so assume
 		// the holding kind: a mark that lingers beats one that vanished.
 		s.Blocked = &BlockedMarker{Since: now, HadWorked: true}

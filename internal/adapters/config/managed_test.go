@@ -350,3 +350,206 @@ func TestBackupsArePruned(t *testing.T) {
 	backups, _ := filepath.Glob(filepath.Join(f.state, "backups", "config.toml.*"))
 	assert.Len(t, backups, keepBackups)
 }
+
+// decodes stands in for Herdr's own check with a real TOML parser.
+func (f *managedFixture) decodes() {
+	f.managed.deps.Check = func(context.Context) (bool, string) {
+		var parsed map[string]any
+		if _, err := toml.Decode(f.text(), &parsed); err != nil {
+			return false, "config parse error: " + err.Error()
+		}
+		return true, "config: ok"
+	}
+}
+
+// [theme] as the user's last table, without a name: the key must land in
+// [theme], not in the managed block that follows it — there the next rewrite
+// of the block erased it while the report said OK.
+func TestApplyAppearanceWritesIntoThemeAboveABlock(t *testing.T) {
+	config := "[ui]\nsidebar_width = 30\n\n[theme]\nauto_switch = true\nlight_name = \"tokyo-night-day\"\n"
+	f := newManaged(t, config)
+	f.decodes()
+	f.settings.FollowAppearance = true
+	f.appearance = ports.AppearanceLight
+	result, err := f.managed.Apply()
+	require.NoError(t, err)
+	require.True(t, result.OK, result.Message)
+
+	result, err = f.managed.ApplyAppearance(ports.AppearanceLight)
+	require.NoError(t, err)
+	require.True(t, result.OK, result.Message)
+	assert.Contains(t, f.text(),
+		"[theme]\nauto_switch = false\nlight_name = \"tokyo-night-day\"\nname = \"tokyo-night-day\"\n\n# >>> HERDR-SCOPE-BEGIN theme\n")
+	name, ok := themeValue(f.text(), keyName)
+	assert.True(t, ok)
+	assert.Equal(t, "tokyo-night-day", name)
+
+	result, err = f.managed.ApplyAppearance(ports.AppearanceLight)
+	require.NoError(t, err)
+	assert.False(t, result.Changed, "the appearance is in force, nothing to write")
+
+	_, err = f.managed.Remove()
+	require.NoError(t, err)
+	assert.Equal(t, config, f.text(), "and unconfigure gives the file back")
+}
+
+func TestConfigureThenUnconfigureGivesTheFileBack(t *testing.T) {
+	for name, config := range map[string]string{
+		"baseline":            userConfig,
+		"a comment on name":   "[ui]\n\n[theme]\nname = \"tokyo-night\"   # my favourite\nauto_switch = true\n\n[keys]\nx = 1\n",
+		"tight spacing":       "[ui]\n\n[theme]\nname=\"tokyo-night\"\nauto_switch=true\n\n[keys]\nx = 1\n",
+		"no auto_switch":      "[ui]\n\n[theme]\nname = \"tokyo-night\"\n\n[keys]\nx = 1\n",
+		"a commented theme":   "[ui]\n\n[theme]\nauto_switch = true\n# light_name = \"x\"\n\n# key bindings\n[keys]\nx = 1\n",
+		"CRLF line endings":   "[ui]\r\nsidebar_width = 30\r\n\r\n[theme]\r\nname = \"tokyo-night\"\r\nauto_switch = true\r\n\r\n[keys]\r\nx = 1\r\n",
+		"a literal string":    "[ui]\n\n[theme]\nname = 'tokyo-night'\nlight_name = 'tokyo-night-day'\n\n[keys]\nx = 1\n",
+		"an indented key":     "[ui]\n\n[theme]\n  name = \"tokyo-night\"\n\n[keys]\nx = 1\n",
+		"a commented header":  "[ui] # mine\nsidebar_width = 30\n\n[theme] # and this\nname = \"tokyo-night\"\n",
+		"a dotted theme":      "theme.name = \"tokyo-night\"\n\n[ui]\nsidebar_width = 30\n",
+		"a byte order mark":   "\uFEFF[ui]\nsidebar_width = 30\n\n[theme]\nname = \"tokyo-night\"\n",
+		"an apostrophe above": "# o'brien's config\n[ui]\n\n[theme]\nname = \"tokyo-night\"\n",
+		"no final newline":    "[ui]\nsidebar_width = 30\n\n[theme]\nname = \"tokyo-night\"",
+		"two final newlines":  "[ui]\nsidebar_width = 30\n\n[theme]\nname = \"tokyo-night\"\n\n",
+		"a table after theme": "[ui]\n[theme]\nname = \"tokyo-night\"\n[keys]\nx = 1",
+	} {
+		f := newManaged(t, config)
+		f.decodes()
+		result, err := f.managed.Apply()
+		require.NoError(t, err, name)
+		require.True(t, result.OK, "%s: %s", name, result.Message)
+		result, err = f.managed.ApplyAppearance(ports.AppearanceLight)
+		require.NoError(t, err, name)
+		require.True(t, result.OK, "%s: %s", name, result.Message)
+		wanted, ok := themeValue(f.text(), keyName)
+		assert.True(t, ok, name)
+		assert.Contains(t, []string{"catppuccin-latte", "tokyo-night-day"}, wanted, name)
+		result, err = f.managed.Remove()
+		require.NoError(t, err, name)
+		require.True(t, result.OK, name)
+		assert.Equal(t, config, f.text(), name)
+	}
+}
+
+// A marker quoted in the user's own comment is not a marker: taking it for
+// one made a refresh delete everything down to the real block's end.
+func TestAMarkerInACommentIsNotABlock(t *testing.T) {
+	f := newManaged(t, "[ui]\nsidebar_width = 30\n\n[keys]\nprefix = \"ctrl+a\"\n")
+	f.decodes()
+	_, err := f.managed.Apply()
+	require.NoError(t, err)
+	note := "# everything in the \"# >>> HERDR-SCOPE-BEGIN sidebar\" block below is generated\n"
+	edited := note + strings.Replace(f.text(), "prefix = \"ctrl+a\"\n", "prefix = \"ctrl+a\"\n\n[mine]\nimportant = true\n", 1)
+	require.NoError(t, os.WriteFile(f.file, []byte(edited), 0o600))
+
+	f.variant = ports.VariantFont
+	result, err := f.managed.Refresh()
+	require.NoError(t, err)
+	require.True(t, result.Changed, result.Message)
+	text := f.text()
+	for _, kept := range []string{note, "sidebar_width = 30", "[keys]\nprefix = \"ctrl+a\"", "[mine]\nimportant = true"} {
+		assert.Contains(t, text, kept)
+	}
+	assert.Contains(t, text, "# logo glyphs: font", "the real block was the one rewritten")
+
+	_, err = f.managed.Remove()
+	require.NoError(t, err)
+	assert.Equal(t, note+"[ui]\nsidebar_width = 30\n\n[keys]\nprefix = \"ctrl+a\"\n\n[mine]\nimportant = true\n", f.text())
+}
+
+// A start marker whose end marker was deleted fences nothing Scope can
+// rewrite: the tables under it are the user's now, and nothing is doubled.
+func TestABlockWithoutItsEndMarkerIsLeftAlone(t *testing.T) {
+	f := newManaged(t, userConfig)
+	f.decodes()
+	_, err := f.managed.Apply()
+	require.NoError(t, err)
+	_, end := markers(BlockSidebar)
+	broken := strings.Replace(f.text(), end+"\n", "", 1)
+	require.NoError(t, os.WriteFile(f.file, []byte(broken), 0o600))
+
+	assert.False(t, f.managed.SidebarRowsOn())
+	result, err := f.managed.Apply()
+	require.NoError(t, err)
+	require.True(t, result.OK, result.Message)
+	assert.Contains(t, result.Message, "sidebar skipped")
+	assert.Equal(t, 1, strings.Count(f.text(), "[ui.sidebar.agents]"))
+
+	_, end = markers(BlockTabBar)
+	require.NoError(t, os.WriteFile(f.file, []byte(strings.Replace(f.text(), end+"\n", "", 1)), 0o600))
+	result, err = f.managed.Apply()
+	require.NoError(t, err)
+	assert.Contains(t, result.Message, "tab_bar_right is already set by hand")
+}
+
+func TestAFailedRemoveKeepsTheThemeOrigin(t *testing.T) {
+	f := newManaged(t, userConfig)
+	_, err := f.managed.Apply()
+	require.NoError(t, err)
+	_, err = f.managed.ApplyAppearance(ports.AppearanceLight)
+	require.NoError(t, err)
+
+	write := f.managed.deps.Write
+	f.managed.deps.Write = func(string, []byte) error { return os.ErrPermission }
+	_, err = f.managed.Remove()
+	require.Error(t, err)
+	assert.FileExists(t, f.managed.originPath(), "the write failed, so the origin is still owed")
+
+	f.managed.deps.Write = write
+	_, err = f.managed.Remove()
+	require.NoError(t, err)
+	assert.Equal(t, userConfig, f.text())
+	assert.NoFileExists(t, f.managed.originPath())
+}
+
+func TestTabBarBlockFitsWhatTheFileAlreadyHolds(t *testing.T) {
+	f := newManaged(t, "[ui]\ntab_bar_right_separator = \" | \"\n")
+	f.decodes()
+	result, err := f.managed.Apply()
+	require.NoError(t, err)
+	require.True(t, result.OK, result.Message)
+	assert.Equal(t, 1, strings.Count(f.text(), "tab_bar_right_separator"), "a separator set by hand stays the only one")
+	result, err = f.managed.Apply()
+	require.NoError(t, err)
+	assert.False(t, result.Changed, "and a repeat install still changes nothing")
+
+	f = newManaged(t, "[ui]\n")
+	f.decodes()
+	f.managed.deps.StateDir = filepath.Join(filepath.Dir(f.file), "o'brien", "state")
+	result, err = f.managed.Apply()
+	require.NoError(t, err)
+	require.True(t, result.OK, result.Message)
+	var parsed struct {
+		UI struct {
+			TabBarRight []struct {
+				Command string `toml:"command"`
+			} `toml:"tab_bar_right"`
+		} `toml:"ui"`
+	}
+	_, err = toml.Decode(f.text(), &parsed)
+	require.NoError(t, err)
+	require.Len(t, parsed.UI.TabBarRight, 1)
+	assert.Contains(t, parsed.UI.TabBarRight[0].Command, "o'brien/state/tabbar")
+}
+
+func TestHeaderFormsAreSeen(t *testing.T) {
+	for _, config := range []string{"[ui] # the ui\nsidebar_width = 30\n", "[ ui ]\nsidebar_width = 30\n", "\uFEFF[ui]\nsidebar_width = 30\n"} {
+		f := newManaged(t, config)
+		f.decodes()
+		report, err := f.managed.Inspect()
+		require.NoError(t, err)
+		assert.Equal(t, ports.ManagedInstallable, report.State, "%q", config)
+		result, err := f.managed.Apply()
+		require.NoError(t, err)
+		assert.True(t, result.OK, "%q: %s", config, result.Message)
+	}
+	f := newManaged(t, "")
+	for _, config := range []string{
+		"[ui]\n[theme] # mine\nname = \"gruvbox-light\"\n",
+		"[ui]\n[theme]\nname = 'gruvbox-light'\n",
+		"[ui]\n[theme]\n  name = \"gruvbox-light\"\n",
+		"theme.name = \"gruvbox-light\"\n[ui]\n",
+	} {
+		assert.Equal(t, ports.AppearanceLight, f.managed.sideOf(config).appearance, "%q", config)
+	}
+	assert.Equal(t, ports.AppearanceDark, f.managed.sideOf("[theme]\nx = \"\"\"\nname = \"gruvbox-light\"\n\"\"\"\n").appearance,
+		"a line of a multi-line string is not a key")
+}

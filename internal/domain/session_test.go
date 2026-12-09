@@ -143,6 +143,33 @@ func TestGraceNeedsAnObservedAgent(t *testing.T) {
 	assert.Equal(t, DisplayIdleFresh, obs.Display, "a first frame is not inside anybody's grace")
 }
 
+// A stamp from the record or from the agent's own session is seconds old
+// right after a restart. It says when the agent last worked, not that it is
+// working: the grace turned it into a spinner and then a ✓ nobody earned.
+func TestGraceNeedsWorkThisInstanceSaw(t *testing.T) {
+	p := DefaultDisplayPolicy()
+	s := AgentSession{Activity: Activity{At: at(-time.Second)}}
+	for _, d := range []time.Duration{0, time.Second, 4 * time.Second} {
+		obs := s.Observe(idleAgent(), at(d), p)
+		assert.Equal(t, DisplayIdleFresh, obs.Display, "at %s", d)
+	}
+	assert.Nil(t, s.Done)
+
+	var late AgentSession
+	late.Observe(idleAgent(), at(0), p)
+	late.Recovered(at(0))
+	assert.Equal(t, DisplayIdleFresh, late.Observe(idleAgent(), at(time.Second), p).Display, "a stamp recovered later is no turn either")
+
+	skewed := AgentSession{Activity: Activity{At: at(time.Hour)}}
+	skewed.Observe(idleAgent(), at(0), p)
+	assert.NotEqual(
+		t,
+		DisplayWorking,
+		skewed.Observe(idleAgent(), at(time.Minute), p).Display,
+		"nor is a stamp from a clock ahead of this one",
+	)
+}
+
 func TestBlockedHeldUntilWorkResumes(t *testing.T) {
 	var s AgentSession
 	p := noGrace()
@@ -196,6 +223,44 @@ func TestBlockedStartupPromptReleasedOnIdle(t *testing.T) {
 
 	obs := s.Observe(idleAgent(), at(time.Second), p)
 	assert.Equal(t, DisplayIdle, obs.Display, "a trust prompt answered without a turn must not pin the mark")
+}
+
+// The pane's tokens are read a list late: right after the question is
+// answered they still say blocked, by this instance's own writing. Taking that
+// for a mark that outlived the record brought the "?" back, as the kind that
+// holds until the agent works again.
+func TestAnsweredQuestionDoesNotComeBackFromItsOwnToken(t *testing.T) {
+	var s AgentSession
+	p := noGrace()
+	s.Observe(with(idleAgent(), StatusBlocked), at(0), p)
+
+	stale := idleAgent()
+	stale.Showing = DisplayBlocked
+	obs := s.Observe(stale, at(time.Second), p)
+	require.Equal(t, DisplayIdle, obs.Display, "answered")
+	obs = s.Observe(stale, at(2*time.Second), p)
+	assert.Equal(t, DisplayIdle, obs.Display, "the token this instance wrote is not a witness")
+	assert.Nil(t, s.Blocked)
+}
+
+func TestAcknowledgedTickDoesNotComeBackFromItsOwnToken(t *testing.T) {
+	var s AgentSession
+	p := noGrace()
+	s.Observe(with(idleAgent(), StatusWorking), at(0), p)
+	require.Equal(t, DisplayDone, s.Observe(idleAgent(), at(time.Second), p).Display)
+
+	seen := idleAgent()
+	seen.Focused, seen.Showing = true, DisplayDone
+	s.Observe(seen, at(2*time.Second), p)
+	stale := idleAgent()
+	stale.Showing = DisplayDone
+	obs := s.Observe(stale, at(3*time.Second), p)
+	assert.Equal(t, DisplayIdleFresh, obs.Display, "looked at, and the pane left again before the list was re-read")
+	assert.Nil(t, s.Done)
+
+	s.release()
+	obs = s.Observe(stale, at(4*time.Second), p)
+	assert.Equal(t, DisplayDone, obs.Display, "an agent that comes back is seen for the first time again")
 }
 
 func TestBlockedHoldOffShowsOnlyWhileHerdrSaysBlocked(t *testing.T) {

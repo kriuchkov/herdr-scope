@@ -341,3 +341,21 @@ func TestComposeFitsTheBudget(t *testing.T) {
 	assert.Equal(t, "…/acme/services/billing-api", shortenPath(cwd, "/home/u", 28))
 	assert.Equal(t, "/", shortenPath("/", "", 10))
 }
+
+func TestHomeIsShortenedOnlyAtASegment(t *testing.T) {
+	assert.Equal(t, "~/src", shortenPath("/Users/sam/src", "/Users/sam", 200))
+	assert.Equal(t, "~", shortenPath("/Users/sam", "/Users/sam/", 200))
+	assert.Equal(t, "/Users/samuel/project", shortenPath("/Users/samuel/project", "/Users/sam", 200), "a sibling is not home")
+	assert.Equal(t, "/home/Bob/src", shortenPath("/home/Bob/src", "/home/bob", 200), "nor is another case of it")
+	assert.Equal(t, "~/src", shortenPath(`c:\users\U\src`, `C:\Users\u`, 200), "except on a Windows drive")
+	// The Kelvin sign lowers to a shorter k: slicing by the other string's
+	// length took the daemon's loop down.
+	assert.NotPanics(t, func() { shortenPath("k", "\u212A", 200) })
+	assert.Equal(t, "C:/\u212Aelvin/x", shortenPath(`C:\`+"\u212A"+`elvin\x`, `C:\kelvin`, 200))
+}
+
+func TestComposeNeverExceedsTheBudget(t *testing.T) {
+	line := compose("/work/a-very-long-directory-name", "feature/a-very-long-branch-name", "/Users/x", 60, 6, 48)
+	assert.Equal(t, "feature/a-v…", line, "Herdr drops the whole status area for one column too many")
+	assert.Equal(t, "a-very-long…", compose("/work/a-very-long-directory-name", "", "", 60, 6, 48))
+}

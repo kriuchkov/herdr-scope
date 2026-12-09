@@ -263,6 +263,28 @@ func TestOrphanWorktreeGetsARepositoryRow(t *testing.T) {
 	}, outline(s.build(SortActive, spaced())), "siblings share the row")
 }
 
+// Two worktrees of a repository whose own checkout is not open: there is no
+// workspace to hang them under, and each used to be a family of one — a
+// repository row apiece, with whatever ranked between them in between.
+func TestWorktreesWithoutTheirCheckoutShareARepositoryRow(t *testing.T) {
+	s := (&scenario{}).
+		ws("feature", "feature/auth", repo("app", true, "/wt/feature")).
+		ws("other", "other", nil).
+		ws("hotfix", "hotfix", repo("app", true, "/wt/hotfix")).
+		agent("feature", "t1", "p1", 9, DisplayIdle).
+		agent("other", "t1", "p1", 5, DisplayIdle).
+		agent("hotfix", "t1", "p1", 1, DisplayIdle)
+	assert.Equal(t, []string{
+		"# @app ├ hotfix", "1 hotfix:p1",
+		"# └ feature/auth", "1 feature:p1", "",
+		"# other", "0 other:p1", "",
+	}, outline(s.build(SortActive, spaced())), "one row for the repository, the most recent worktree first")
+
+	tree := ResolveWorktrees(s.workspaces)
+	assert.Equal(t, WorkspaceID("feature"), tree.Root("hotfix"), "folding and the workspace order see one family too")
+	assert.Equal(t, []WorkspaceID{"feature", "hotfix"}, tree.Family("hotfix", []WorkspaceID{"feature", "other", "hotfix"}))
+}
+
 func TestStrayWorktreeIsDetachedInHerdrOrder(t *testing.T) {
 	// Herdr's order: app, its first worktree, an unrelated project, a worktree
 	// of app opened later, another project.

@@ -99,11 +99,19 @@ func (p *Probe) probe(ctx context.Context) ports.Appearance {
 	return ports.AppearanceUnknown
 }
 
-// ExecRunner runs probes as real processes.
+// ExecRunner runs probes as real processes. A probe killed at its deadline,
+// or by any signal, did not run to completion: its exit code is not an answer,
+// and on macOS a non-zero exit would read as light.
 func ExecRunner(ctx context.Context, name string, args ...string) (string, int, error) {
-	out, err := exec.CommandContext(ctx, name, args...).Output()
+	cmd := exec.CommandContext(ctx, name, args...)
+	// A child that outlives the kill and holds the pipe must not hold Output.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", -1, ctxErr
+	}
 	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	if errors.As(err, &exit) && exit.ExitCode() >= 0 {
 		return string(out), exit.ExitCode(), nil
 	}
 	if err != nil {

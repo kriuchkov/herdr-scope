@@ -11,7 +11,7 @@ Agents
    ✦{logo_stale} · Rename the ledger columns{title_idle_stale}
    {gap}
  notes{group}
-   ❖{logo_unknown}
+   ❖{logo_unknown} · ◌{title_unknown}
 
 Spaces
  §{space_working_claude} · dashboard{space_label}

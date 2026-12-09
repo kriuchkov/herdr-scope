@@ -96,11 +96,20 @@ func NewManaged(deps ManagedDeps) *Managed {
 	return &Managed{deps: deps}
 }
 
-var (
-	uiHeader      = regexp.MustCompile(`(?m)^(\s*\[ui\]\s*)$`)
-	tabBarRight   = regexp.MustCompile(`(?m)^\s*tab_bar_right\s*=`)
-	panelSortLine = regexp.MustCompile(`(?m)^\s*agent_panel_sort\s*=\s*"([^"]+)"`)
+// The [ui] table and the keys of it the tab-bar block sets.
+const (
+	tableUI         = "ui"
+	keyTabBarRight  = "tab_bar_right"
+	keyTabSeparator = "tab_bar_right_separator"
 )
+
+var panelSortLine = regexp.MustCompile(`(?m)^\s*agent_panel_sort\s*=\s*"([^"]+)"`)
+
+// hasBlock reports whether text holds a managed block, both markers in place.
+func hasBlock(text, block string) bool {
+	start, end := markers(block)
+	return hasFence(text, start, end)
+}
 
 func (m *Managed) read() (string, bool, error) {
 	raw, err := os.ReadFile(m.deps.File)
@@ -121,7 +130,7 @@ func (m *Managed) Inspect() (ports.ManagedReport, error) {
 	}
 	report := ports.ManagedReport{File: m.deps.File, State: inspectState(text, exists)}
 	for _, block := range []string{BlockTabBar, BlockTheme, BlockSidebar} {
-		if start, _ := markers(block); strings.Contains(text, start) {
+		if hasBlock(text, block) {
 			report.Blocks = append(report.Blocks, block)
 		}
 	}
@@ -136,15 +145,17 @@ func (m *Managed) SidebarRowsOn() bool {
 }
 
 func inspectState(text string, exists bool) ports.ManagedState {
-	start, _ := markers(BlockTabBar)
-	switch {
-	case !exists:
+	if !exists {
 		return ports.ManagedMissing
-	case strings.Contains(text, start):
+	}
+	if hasBlock(text, BlockTabBar) {
 		return ports.ManagedInstalled
-	case tabBarRight.MatchString(text):
+	}
+	lines := scan(text)
+	switch {
+	case findKey(lines, tableUI, keyTabBarRight) >= 0:
 		return ports.ManagedForeignEntry
-	case !uiHeader.MatchString(text):
+	case findHeader(lines, tableUI) < 0:
 		return ports.ManagedNoUITable
 	}
 	return ports.ManagedInstallable
@@ -190,7 +201,7 @@ func yours(tables []string) string {
 // tabBarBlock is the [ui] entry that types out the cached tab-bar line. The
 // command picks the per-session file from HERDR_SESSION, which only a named
 // session's server has.
-func (m *Managed) tabBarBlock() string {
+func (m *Managed) tabBarBlock(text string) string {
 	start, end := markers(BlockTabBar)
 	plain := filepath.Join(m.deps.StateDir, "tabbar.txt")
 	var command string
@@ -200,15 +211,25 @@ func (m *Managed) tabBarBlock() string {
 	} else {
 		command = fmt.Sprintf(`cat "%s"`, strings.TrimSuffix(filepath.ToSlash(plain), ".txt")+"${HERDR_SESSION:+-$HERDR_SESSION}.txt")
 	}
-	return strings.Join([]string{
-		start,
-		`tab_bar_right_separator = " · "`,
-		"tab_bar_right = [",
-		fmt.Sprintf("  { type = 'command', command = '%s', interval_seconds = %d, timeout_seconds = %d },",
-			command, tabBarInterval, tabBarInterval-tabBarTimeoutMargin),
+	// A literal string reads best but cannot hold an apostrophe, and a state
+	// directory under /Users/o'brien has one.
+	quoted := "'" + command + "'"
+	if strings.Contains(command, "'") {
+		quoted = tomlString(command)
+	}
+	lines := []string{start}
+	// TOML allows a key once: a separator the user set by hand stays theirs.
+	if findKey(scan(dropInline(text, start, end)), tableUI, keyTabSeparator) < 0 {
+		lines = append(lines, keyTabSeparator+` = " · "`)
+	}
+	lines = append(lines,
+		keyTabBarRight+" = [",
+		fmt.Sprintf("  { type = 'command', command = %s, interval_seconds = %d, timeout_seconds = %d },",
+			quoted, tabBarInterval, tabBarInterval-tabBarTimeoutMargin),
 		"]",
 		end,
-	}, "\n")
+	)
+	return strings.Join(lines, "\n")
 }
 
 // themeSide is which side of the palette the rows and the row fill are
@@ -247,8 +268,7 @@ func (t themeSide) tables() []string {
 //
 // Asking the desktop runs a process, so only those first two cases ask.
 func (m *Managed) sideOf(text string) themeSide {
-	_, hasTheme := findTable(text, tableTheme)
-	followed := m.deps.Settings().FollowAppearance && hasTheme
+	followed := m.deps.Settings().FollowAppearance && hasTable(text, tableTheme)
 	raw, ok := themeRaw(text, "auto_switch")
 	autoSwitch := ok && raw == "true"
 	name, ok := themeValue(text, keyName)
@@ -360,19 +380,21 @@ func (m *Managed) Apply() (ports.ManagedResult, error) {
 		return ports.ManagedResult{Message: "herdr: refused — no [ui] table to extend"}, nil
 	case ports.ManagedInstalled, ports.ManagedInstallable:
 	}
-	installed := strings.Contains(text, firstMarker(BlockTabBar))
+	installed := hasBlock(text, BlockTabBar)
 	side := m.sideOf(text)
 	foreignTheme := foreignTables(text, side.tables())
 	foreignSidebar := foreignTables(text, sidebarTables())
 
 	next := text
 	if installed {
-		next = replaceBlock(next, BlockTabBar, m.tabBarBlock())
+		next = replaceBlock(next, BlockTabBar, m.tabBarBlock(next))
 	} else {
 		// Right under the header, so its keys sit in [ui]; dropInline is the
 		// exact inverse.
-		loc := uiHeader.FindStringSubmatchIndex(next)
-		next = next[:loc[3]] + "\n" + m.tabBarBlock() + next[loc[3]:]
+		lines := scan(next)
+		header := findHeader(lines, tableUI)
+		at := len(joinLines(lines[:header])) + len(strings.TrimSuffix(lines[header].text, "\n"))
+		next = next[:at] + "\n" + m.tabBarBlock(next) + next[at:]
 	}
 	next = m.withThemeBlock(next, side)
 	sidebarStart, sidebarEnd := markers(BlockSidebar)
@@ -423,14 +445,14 @@ func (m *Managed) Refresh() (ports.ManagedResult, error) {
 		return ports.ManagedResult{OK: err == nil, Message: "herdr: nothing to refresh"}, err
 	}
 	next := text
-	if strings.Contains(next, firstMarker(BlockTabBar)) {
-		next = replaceBlock(next, BlockTabBar, m.tabBarBlock())
+	if hasBlock(next, BlockTabBar) {
+		next = replaceBlock(next, BlockTabBar, m.tabBarBlock(next))
 	}
 	side := m.sideOf(text)
-	if strings.Contains(next, firstMarker(BlockTheme)) {
+	if hasBlock(next, BlockTheme) {
 		next = m.withThemeBlock(next, side)
 	}
-	if strings.Contains(next, firstMarker(BlockSidebar)) {
+	if hasBlock(next, BlockSidebar) {
 		start, end := markers(BlockSidebar)
 		if len(foreignTables(text, sidebarTables())) > 0 {
 			next = dropBlock(next, start, end)
@@ -463,7 +485,7 @@ func (m *Managed) SetSidebarRows(on bool) (ports.ManagedResult, error) {
 		return ports.ManagedResult{Message: "herdr: config.toml not found"}, nil
 	}
 	start, end := markers(BlockSidebar)
-	if strings.Contains(text, start) == on {
+	if hasBlock(text, BlockSidebar) == on {
 		return ports.ManagedResult{OK: true, Message: fmt.Sprintf("herdr: sidebar rows already %s", onOff(on))}, nil
 	}
 	next := dropBlock(text, start, end)
@@ -513,7 +535,7 @@ func (m *Managed) ApplyAppearance(appearance ports.Appearance) (ports.ManagedRes
 	switch {
 	case len(foreignTables(text, sidebarTables())) > 0:
 		next = dropBlock(next, sidebarStart, sidebarEnd)
-	case strings.Contains(next, sidebarStart):
+	case hasBlock(next, BlockSidebar):
 		body, bodyErr := m.sidebarBody(appearance)
 		if bodyErr != nil {
 			return ports.ManagedResult{}, bodyErr
@@ -548,6 +570,7 @@ func (m *Managed) Remove() (ports.ManagedResult, error) {
 	}
 	next = m.restoreThemeOrigin(next)
 	if next == text {
+		_ = os.Remove(m.originPath())
 		return ports.ManagedResult{OK: true, Message: "herdr: no managed blocks to remove"}, nil
 	}
 	if _, err = m.backup(text); err != nil {
@@ -556,6 +579,8 @@ func (m *Managed) Remove() (ports.ManagedResult, error) {
 	if err = m.deps.Write(m.deps.File, []byte(next)); err != nil {
 		return ports.ManagedResult{}, fmt.Errorf("%w: write %s: %w", domain.ErrConfiguration, m.deps.File, err)
 	}
+	// Only now: a write that failed must leave the origin for the next try.
+	_ = os.Remove(m.originPath())
 	return ports.ManagedResult{OK: true, Changed: true, Message: "herdr: managed blocks removed, [theme] restored"}, nil
 }
 
@@ -652,6 +677,8 @@ func (m *Managed) recordThemeOrigin(text string) error {
 	return nil
 }
 
+// restoreThemeOrigin puts back what [theme] said; the record itself is the
+// caller's to delete, once the restored text is on disk.
 func (m *Managed) restoreThemeOrigin(text string) string {
 	raw, err := os.ReadFile(m.originPath())
 	if err != nil {
@@ -669,7 +696,6 @@ func (m *Managed) restoreThemeOrigin(text string) string {
 		edits[1].Value = *origin.AutoSwitch
 	}
 	restored, ok := editTable(text, tableTheme, edits)
-	_ = os.Remove(m.originPath())
 	if !ok {
 		return text
 	}
@@ -678,13 +704,7 @@ func (m *Managed) restoreThemeOrigin(text string) string {
 
 func replaceBlock(text, block, body string) string {
 	start, end := markers(block)
-	pattern := regexp.MustCompile(regexp.QuoteMeta(start) + `[\s\S]*?` + regexp.QuoteMeta(end))
-	return replaceFirst(pattern, text, body)
-}
-
-func firstMarker(block string) string {
-	start, _ := markers(block)
-	return start
+	return replaceFence(text, start, end, body)
 }
 
 func onOff(on bool) string {

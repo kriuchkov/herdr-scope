@@ -107,7 +107,7 @@ func (u ToggleSortMode) Execute(ctx context.Context, op domain.SortOp, set domai
 		set = current
 	}
 	if u.Control != nil {
-		reply, err := u.Control.Request(ctx, ports.ControlRequest{Cmd: ports.ControlView, Op: op, Set: set})
+		reply, err := u.Control.Request(ctx, ports.ControlRequest{Cmd: ports.ControlView, Op: op, Set: set, Reapply: reapply})
 		if err == nil && reply.OK && reply.Applied {
 			mode, _ := domain.ParseSortMode(reply.Mode)
 			return mode, nil
@@ -115,6 +115,8 @@ func (u ToggleSortMode) Execute(ctx context.Context, op domain.SortOp, set domai
 	}
 	toggle := u.Toggle
 	if reapply {
+		// Nothing was chosen: saving would turn the configured default into a
+		// key choice, which the config file then never overrides again.
 		toggle.Store = nil
 	}
 	next, err := toggle.Switch(ctx, current, op, set)

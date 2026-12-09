@@ -17,6 +17,8 @@ const (
 	platformMac      = 1
 	platformWindows  = 3
 	langTagThreshold = 0x8000
+	// languageEnglishUS is the Windows language most readers ask for.
+	languageEnglishUS = 0x409
 )
 
 // familySuffix is what a patched face adds to its family's name; the
@@ -112,16 +114,21 @@ type faceNames struct {
 	newFamily, newPostScript string
 }
 
+// lookupName is a name as most readers take it: the Windows record in US
+// English, else any Windows record, else the first there is. A face that
+// lists another language first is still known by its English name.
 func lookupName(records []nameRecord, id uint16) string {
-	found := ""
+	found, windows := "", false
 	for _, r := range records {
 		if r.id != id {
 			continue
 		}
-		if r.platform == platformWindows {
+		switch {
+		case r.platform == platformWindows && r.language == languageEnglishUS:
 			return r.text()
-		}
-		if found == "" {
+		case r.platform == platformWindows && !windows:
+			found, windows = r.text(), true
+		case found == "":
 			found = r.text()
 		}
 	}
@@ -152,6 +159,21 @@ func patchedNames(records []nameRecord) (faceNames, error) {
 	return n, nil
 }
 
+// suffixed adds the patch's suffix to a family-bearing name: after the family
+// where the name holds it ("Test Mono Bold"), or else at the end. A name in
+// another language, or a legacy family cut short ("Foo Mono Cond XLt"), does
+// not hold the family the patch goes by — and left as it was, the patched
+// face answered to the original's name wherever that record is the one read.
+func suffixed(text string, n faceNames) string {
+	switch {
+	case strings.Contains(text, familySuffix):
+		return text
+	case strings.Contains(text, n.family):
+		return strings.Replace(text, n.family, n.newFamily, 1)
+	}
+	return text + familySuffix
+}
+
 // rename gives every family-bearing record the patched family, and the
 // unique and PostScript names theirs.
 func rename(records []nameRecord, n faceNames, stamp string) []nameRecord {
@@ -160,9 +182,7 @@ func rename(records []nameRecord, n faceNames, stamp string) []nameRecord {
 		text := r.text()
 		switch r.id {
 		case nameFamily, nameFull, nameTypoFamily, nameWWSFamily:
-			if !strings.Contains(text, n.newFamily) {
-				text = strings.Replace(text, n.family, n.newFamily, 1)
-			}
+			text = suffixed(text, n)
 		case nameUnique:
 			if before, _, cut := strings.Cut(text, "; herdr icons"); cut {
 				text = before

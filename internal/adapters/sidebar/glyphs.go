@@ -157,10 +157,12 @@ func (g Glyphs) State(state domain.DisplayState) string {
 	return textStateGlyph(state)
 }
 
-// Spinner is the working spinner frame for an animation step.
+// Spinner is the working spinner frame for an animation step. A step before
+// 1970 — a replay with no start time — is negative, and so is Go's remainder.
 func (g Glyphs) Spinner(step int64) string {
 	frames := spinnerFrames()
-	return frames[int(step%int64(len(frames)))]
+	n := int64(len(frames))
+	return frames[(step%n+n)%n]
 }
 
 // BlockedFrame is the pulsing mark in front of a blocked row: the loud mark
@@ -173,7 +175,7 @@ func (g Glyphs) BlockedFrame(step int64) string {
 }
 
 // resting is whether a step falls in the quiet half of the blocked pulse.
-func resting(step int64) bool { return (step/pulseSteps)%2 == 1 }
+func resting(step int64) bool { return (step/pulseSteps)%2 != 0 }
 
 // rest is the quiet half of the pulse: the idle mark, except the text
 // variant's dot in a one-cell line, where `Λ · Which port?` would read as

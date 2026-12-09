@@ -133,6 +133,15 @@ func rank(entries []orderEntry, tree WorktreeTree) ranking {
 			r.orphanOf[child] = parent
 		}
 	}
+	// Worktrees whose checkout is not open: one family, and nobody in it is
+	// the parent — the one that stands for it ranks as a member too.
+	peers := map[WorkspaceID]bool{}
+	for child, first := range tree.Kin {
+		if present[child] {
+			r.orphanOf[child] = first
+			peers[first] = true
+		}
+	}
 	for _, ws := range wsOrder {
 		if repo := tree.ParentLabels[ws]; repo != "" {
 			if _, child := r.parentOf[ws]; !child {
@@ -149,7 +158,7 @@ func rank(entries []orderEntry, tree WorktreeTree) ranking {
 	for _, ws := range wsOrder {
 		f := r.family(ws)
 		depth := "0"
-		if f == ws {
+		if f == ws && !peers[ws] {
 			depth = "1"
 		}
 		r.workspace[ws] = familyKey[f] + "-" + string(f) + "-" + depth + "-" + own[ws] + "-" + string(ws)

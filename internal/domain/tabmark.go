@@ -3,6 +3,8 @@ package domain
 import (
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // TabMark is what the tab bar says about a tab: its own name and, while an
@@ -24,9 +26,30 @@ type TabMark struct {
 // glyph the mark is.
 const tabMarkSeparator = "\u00a0"
 
+// maxTabMark is the longest mark, in characters: a glyph, or a glyph with
+// its modifiers.
+const maxTabMark = 4
+
+// IsTabMark reports whether glyph can be told from a name when it follows the
+// separator: a single character, or a few that are neither letters nor
+// digits, and no blank. The separator alone is not proof — Option+Space types
+// one on a Mac, and "api server" written with it is a name.
+func IsTabMark(glyph string) bool {
+	n := utf8.RuneCountInString(glyph)
+	if n == 0 || n > maxTabMark {
+		return false
+	}
+	for _, r := range glyph {
+		if unicode.IsSpace(r) || (n > 1 && (unicode.IsLetter(r) || unicode.IsDigit(r))) {
+			return false
+		}
+	}
+	return true
+}
+
 // TabName is a tab's label without Scope's mark.
 func TabName(label string) string {
-	if i := strings.LastIndex(label, tabMarkSeparator); i >= 0 {
+	if i := strings.LastIndex(label, tabMarkSeparator); i >= 0 && IsTabMark(label[i+len(tabMarkSeparator):]) {
 		return label[:i]
 	}
 	return label
@@ -57,10 +80,10 @@ func TabMarks(tabs []Tab, agents []ObservedAgent, on bool) []TabMark {
 	var out []TabMark
 	for _, tab := range tabs {
 		place[tab.Workspace]++
-		if !on && !strings.Contains(tab.Label, tabMarkSeparator) {
+		name := TabName(tab.Label)
+		if !on && name == tab.Label {
 			continue
 		}
-		name := TabName(tab.Label)
 		if !NamedTab(name) {
 			name = strconv.Itoa(place[tab.Workspace])
 		}

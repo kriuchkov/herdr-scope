@@ -366,3 +366,92 @@ func TestBackoffIsExponentialAndCapped(t *testing.T) {
 	assert.Equal(t, 30*time.Second, backoff(6))
 	assert.Equal(t, 30*time.Second, backoff(50))
 }
+
+// A reload asked for over the control channel left the loop's own record of
+// the file's version behind, so the next tick took the file for new and
+// reloaded, resynced and repainted a second time.
+func TestDaemonReloadsAChangedFileOnce(t *testing.T) {
+	f := newDaemonFixture(t)
+	cancel := f.start(t)
+	defer cancel()
+	f.stream(t)
+	changed := ports.DefaultSettings()
+	changed.Policy.RowLabel = domain.RowLabelTab
+	require.NoError(t, f.config.Save(context.Background(), changed))
+	require.True(t, f.handler(context.Background(), ports.ControlRequest{Cmd: ports.ControlReload}).OK)
+	resyncs := func() int {
+		f.sidebar.mu.Lock()
+		defer f.sidebar.mu.Unlock()
+		return f.sidebar.resyncs
+	}
+	require.Equal(t, 1, resyncs())
+	time.Sleep(2*housekeeping + housekeeping/4)
+	assert.Equal(t, 1, resyncs(), "the ticks after it found nothing new")
+	assert.Len(t, f.settings, 2, "and the settings went out once")
+}
+
+// The startup hook re-installs the order in force. Recording that as a choice
+// made the configured default a key choice the config file never overrode.
+func TestDaemonReappliesTheOrderWithoutRecordingAChoice(t *testing.T) {
+	f := newDaemonFixture(t)
+	cancel := f.start(t)
+	defer cancel()
+	f.stream(t)
+	reply := f.handler(context.Background(), ports.ControlRequest{Cmd: ports.ControlView, Set: domain.SortActive, Reapply: true})
+	require.True(t, reply.Applied)
+	assert.Equal(t, "active", reply.Mode)
+	assert.Zero(t, f.store.saves, "nothing was chosen")
+	assert.False(t, f.store.ok)
+
+	reply = f.handler(context.Background(), ports.ControlRequest{Cmd: ports.ControlView, Set: domain.SortActive})
+	require.True(t, reply.Applied)
+	assert.Equal(t, 1, f.store.saves, "asking for an order outright is a choice")
+}
+
+// The loop answers a stop and ends; the handler then has its answer and a
+// cancelled context both ready. Picking between them at random told half the
+// callers "stopping" instead of "stopped", and they cleared the sidebar again.
+func TestDaemonStopAlwaysAnswersStopped(t *testing.T) {
+	d := &Daemon{requests: make(chan controlCall)}
+	for range 200 {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan ports.ControlReply, 1)
+		go func() { done <- d.handle(ctx, ports.ControlRequest{Cmd: ports.ControlStop}) }()
+		call := <-d.requests
+		call.reply <- ports.ControlReply{OK: true, Stopped: true}
+		cancel()
+		require.True(t, (<-done).Stopped, "the answer wins over the context that ended with it")
+	}
+}
+
+// Run returns only when the control channel has: the reply to the stop that
+// ended the loop is still being written when the loop is done.
+func TestDaemonRunWaitsForTheControlChannel(t *testing.T) {
+	f := newDaemonFixture(t)
+	slow := &slowControlServer{fakeControlServer: f.control, left: make(chan struct{})}
+	f.daemon.deps.Control = slow
+	cancel := f.start(t)
+	defer cancel()
+	f.stream(t)
+	require.True(t, f.handler(context.Background(), ports.ControlRequest{Cmd: ports.ControlStop}).Stopped)
+	require.NoError(t, <-f.done)
+	select {
+	case <-slow.left:
+	default:
+		t.Fatal("Run returned while the control channel was still answering")
+	}
+}
+
+// slowControlServer takes a moment to finish its last answers.
+type slowControlServer struct {
+	*fakeControlServer
+
+	left chan struct{}
+}
+
+func (s *slowControlServer) Serve(ctx context.Context, handler ports.ControlHandler) error {
+	err := s.fakeControlServer.Serve(ctx, handler)
+	time.Sleep(50 * time.Millisecond)
+	close(s.left)
+	return err
+}

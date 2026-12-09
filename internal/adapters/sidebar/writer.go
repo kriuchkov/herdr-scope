@@ -55,7 +55,8 @@ type Writer struct {
 	// sent is what each target last accepted (set values only). A target
 	// with no entry has not been written in this writer's life, so its first
 	// write is the whole set, clears included — an earlier daemon may have
-	// left names on it.
+	// left names on it. A nil entry is a target whose last write failed: what
+	// it holds is anybody's guess, so it gets the whole set again as well.
 	sent   map[string]map[string]string
 	agents map[domain.PaneID]domain.AgentID
 	failed map[string]failure
@@ -152,10 +153,17 @@ func (w *Writer) Apply(ctx context.Context, view domain.SidebarView) (time.Time,
 	err := errors.Join(w.run(ctx, now, jobs), w.markTabs(ctx, now, view.Tabs))
 	w.agents = live
 	if fingerprint := membersFingerprint(live); fingerprint != w.members {
-		if sweepErr := w.sweep(ctx, live, paneTokenNames()); sweepErr != nil {
-			err = errors.Join(err, sweepErr)
-		} else if err == nil {
-			w.members = fingerprint
+		// The sweep backs off like any target: a Herdr that cannot list its
+		// panes would otherwise be asked, and fail, every frame. A write that
+		// failed above is not its business — that target retries on its own.
+		if f, waiting := w.failed[sweepKey]; !waiting || !now.Before(f.until) {
+			if sweepErr := w.sweep(ctx, live, paneTokenNames()); sweepErr != nil {
+				w.fail(sweepKey, now)
+				err = errors.Join(err, sweepErr)
+			} else {
+				delete(w.failed, sweepKey)
+				w.members = fingerprint
+			}
 		}
 	}
 	next := w.presentation.NextRepaint(view)
@@ -174,7 +182,8 @@ func (w *Writer) nextRetry(now time.Time, jobs []job, marks []domain.TabMark) ti
 	if len(w.failed) == 0 {
 		return time.Time{}
 	}
-	pending := make(map[string]bool, len(jobs)+len(marks))
+	pending := make(map[string]bool, len(jobs)+len(marks)+1)
+	pending[sweepKey] = true
 	for _, j := range jobs {
 		pending[j.key] = true
 	}
@@ -269,6 +278,13 @@ func (w *Writer) run(ctx context.Context, now time.Time, jobs []job) error {
 	for r := range results {
 		if r.err != nil {
 			w.fail(r.job.key, now)
+			// A write can fail here and still have landed there, whole or in
+			// part. Keeping the old record would let a value that reverts in
+			// the meantime match it and never be sent. A target never written
+			// stays unknown: one that leaves is the sweep's to clear.
+			if _, written := w.sent[r.job.key]; written {
+				w.sent[r.job.key] = nil
+			}
 			errs = append(errs, r.err)
 			continue
 		}
@@ -467,6 +483,9 @@ func membersFingerprint(live map[domain.PaneID]domain.AgentID) string {
 	sort.Strings(panes)
 	return strings.Join(panes, ",")
 }
+
+// sweepKey is the orphan sweep's entry among the failures.
+const sweepKey = "sweep"
 
 func paneKey(pane domain.PaneID) string     { return "pane:" + string(pane) }
 func spaceKey(ws domain.WorkspaceID) string { return "space:" + string(ws) }

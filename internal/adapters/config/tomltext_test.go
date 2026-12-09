@@ -85,7 +85,11 @@ func TestEditsKeepDollarSignsAndComments(t *testing.T) {
 
 	text := "# mine\ngroup_gap = true # keep me\n\n[colors]\n# a comment\nactive_row_bg_light = \"#fff\"\n"
 	edited = editTopLevel(text, []edit{{Key: "group_gap", Value: "false"}, {Key: "variant", Value: `"text"`}})
-	assert.Equal(t, "# mine\ngroup_gap = false\nvariant = \"text\"\n\n[colors]\n# a comment\nactive_row_bg_light = \"#fff\"\n", edited)
+	assert.Equal(
+		t,
+		"# mine\ngroup_gap = false # keep me\nvariant = \"text\"\n\n[colors]\n# a comment\nactive_row_bg_light = \"#fff\"\n",
+		edited,
+	)
 	edited, ok = editTable(
 		edited,
 		"colors",
@@ -121,6 +125,63 @@ func TestBlocks(t *testing.T) {
 	assert.Equal(t, "a\n\nb\n", dropBlock("a\n\n"+start+"\nx\n"+end+"\n\nb\n", start, end))
 	assert.Equal(t, "[ui]\nk = 1\n", dropInline("[ui]\n"+start+"\nx\n"+end+"\nk = 1\n", start, end))
 	assert.Equal(t, "x\n", dropBlock("x\n", start, end), "dropping an absent block is a no-op")
+
+	other, otherEnd := "# >>> c", "# <<< c"
+	for _, original := range []string{"", "x = 1", "x = 1\n", "x = 1\n\n\n", "x = 1\r\n"} {
+		one := upsertTail(original, start, end, start+"\nbody\n"+end)
+		two := upsertTail(one, other, otherEnd, other+"\nmore\n"+otherEnd)
+		assert.Equal(t, original, dropBlock(dropBlock(two, start, end), other, otherEnd), "%q, first in first out", original)
+		assert.Equal(t, original, dropBlock(dropBlock(two, other, otherEnd), start, end), "%q, last in first out", original)
+		assert.Equal(
+			t,
+			two,
+			upsertTail(two, start, end, start+"\nbody\n"+end),
+			"%q: a block in place is rewritten where it stands",
+			original,
+		)
+	}
+
+	quoted := "# see \"" + start + "\" below\nx = 1\n\n" + start + "\nbody\n" + end + "\n"
+	assert.Equal(t, "# see \""+start+"\" below\nx = 1\n", dropBlock(quoted, start, end), "a marker inside a line is not a marker")
+	open := "x = 1\n\n" + start + "\nbody\n"
+	assert.False(t, hasFence(open, start, end), "a start marker alone fences nothing")
+	assert.Equal(t, open, dropBlock(open, start, end))
+	assert.False(t, hasFence(start+"-other\nbody\n"+end+"\n", start, end), "a longer name is another block")
+	assert.True(t, hasFence(start+"\r\nbody\r\n"+end+"\r\n", start, end), "CRLF markers are markers")
+}
+
+func TestScanReadsLinesNotStrings(t *testing.T) {
+	text := "top = 1\n[a] # one\nx = [\n  1, # ]\n]\ny = \"\"\"\n[b]\nz = 2\n\"\"\"\n  \"q.r\" = 3\n[[list]]\nx = 1\n"
+	lines := scan(text)
+	assert.Equal(t, text, joinLines(lines), "the lines are the file")
+	assert.Equal(t, 0, findKey(lines, "", "top"))
+	assert.Equal(t, 1, findHeader(lines, "a"))
+	assert.Equal(t, 2, findKey(lines, "a", "x"))
+	assert.Equal(t, 5, valueEnd(lines, 2), "an array runs to its closing bracket")
+	assert.Equal(t, -1, findHeader(lines, "b"), "a header inside a string is text")
+	assert.Equal(t, -1, findKey(lines, "a", "z"))
+	assert.Equal(t, 9, valueEnd(lines, 5), "a multi-line string runs to its closing quotes")
+	assert.Equal(t, -1, findKey(lines, "a", "q.r"), "a dot inside a quoted key is not a path")
+	assert.Equal(t, -1, findKey(lines, "list", "x"), "an array of tables has no single x")
+
+	lead, value, trail := scan("  name= 'a # b'  # why\r\n")[0].parts()
+	assert.Equal(t, []string{"  name= ", "'a # b'", "  # why\r\n"}, []string{lead, value, trail})
+	for _, original := range []string{"[t]\nx = 1", "[t]\nx = 1\n", "[t]\r\nx = 1\r\n\r\n[u]\r\n", "[t]", "[t]\nx = 1\n\n# next\n[u]\ny = 2"} {
+		added, found := editTable(original, "t", []edit{{Key: "name", Value: `"a"`}})
+		require.True(t, found)
+		name, has := "", false
+		if i := findKey(scan(added), "t", "name"); i >= 0 {
+			_, name, _ = scan(added)[i].parts()
+			has = true
+		}
+		assert.True(t, has, "%q", original)
+		assert.Equal(t, `"a"`, name)
+		removed, _ := editTable(added, "t", []edit{{Key: "name", Delete: true}})
+		assert.Equal(t, original, removed, "a key added and deleted leaves the file as it was")
+	}
+	edited, ok := editTable("[t]\nx = [\n  1,\n]\ny = 2\n", "t", []edit{{Key: "x", Value: "[]"}, {Key: "y", Delete: true}})
+	assert.True(t, ok)
+	assert.Equal(t, "[t]\nx = []\n", edited, "a value over several lines is replaced whole")
 }
 
 func TestTOMLStringRoundTrips(t *testing.T) {

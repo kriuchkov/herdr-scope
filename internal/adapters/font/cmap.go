@@ -66,9 +66,16 @@ func parseFormat12(sub []byte) (map[rune]uint16, error) {
 		return nil, badFont("cmap format 12 groups truncated")
 	}
 	m := map[rune]uint16{}
+	next := uint32(0)
 	for g := range groups {
 		at := 16 + 12*g
 		start, end, glyph := be32(sub[at:]), be32(sub[at+4:]), be32(sub[at+8:])
+		// Groups come in order and apart. Holding a table to that bounds the
+		// work by the size of Unicode, not by groups times that size.
+		if start < next || end < start {
+			return nil, badFont("cmap format 12 groups overlap or run backwards")
+		}
+		next = end + 1
 		for c := start; c <= end && c <= 0x10FFFF; c++ {
 			m[rune(c)] = uint16(glyph + c - start)
 		}

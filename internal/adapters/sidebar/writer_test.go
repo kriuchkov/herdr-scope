@@ -414,3 +414,77 @@ func TestBadgeCountsWhoWaits(t *testing.T) {
 	w.Configure(NewPresentation(s, nil))
 	assert.Equal(t, "\uE1C11 \uE1C02", w.Badge(view), "in the icon font's marks when the sidebar uses them")
 }
+
+// lossyHost applies a pane report and then says it failed: the reply was
+// lost to a timeout.
+type lossyHost struct {
+	*fakeHost
+
+	lose bool
+}
+
+func (h *lossyHost) ReportPane(ctx context.Context, pane domain.PaneID, tokens map[string]*string) error {
+	err := h.fakeHost.ReportPane(ctx, pane, tokens)
+	if h.lose {
+		return errors.New("timeout")
+	}
+	return err
+}
+
+// A write that failed here may have landed there. With the record of the
+// last accepted value kept, a title that went back to it matched the record,
+// was never sent, and Herdr showed the lost write's value for good.
+func TestWriterResendsAfterAWriteThatMayHaveLanded(t *testing.T) {
+	host := &lossyHost{fakeHost: newFakeHost()}
+	c := &clock{now: at0()}
+	w := NewWriter(host, textPresentation(), c.Now)
+	row := idleRow("a1", "w1:p1")
+	_, err := w.Apply(context.Background(), view(row))
+	require.NoError(t, err)
+
+	host.lose = true
+	renamed := row
+	renamed.Title = "renamed"
+	_, err = w.Apply(context.Background(), view(renamed))
+	require.ErrorIs(t, err, domain.ErrProjection)
+	require.Equal(t, "renamed", host.store["w1:p1"]["title_idle"], "the write landed all the same")
+
+	host.lose = false
+	c.now = c.now.Add(backoffCap)
+	_, err = w.Apply(context.Background(), view(row))
+	require.NoError(t, err)
+	assert.Equal(t, "task", host.store["w1:p1"]["title_idle"])
+}
+
+// A sweep that fails is not retried every frame, and one that succeeded is
+// not repeated because some other write failed.
+func TestWriterBacksOffTheOrphanSweep(t *testing.T) {
+	host := newFakeHost()
+	host.panes["w9:p9"] = []string{"title_idle"}
+	host.fail["w9:p9"] = true
+	c := &clock{now: at0()}
+	w := NewWriter(host, textPresentation(), c.Now)
+	for range 10 {
+		v := view(idleRow("a1", "w1:p1"))
+		v.At = c.now
+		_, _ = w.Apply(context.Background(), v)
+		c.now = c.now.Add(150 * time.Millisecond)
+	}
+	assert.Equal(t, 1, host.count("w9:p9"), "ten frames inside the first backoff, one attempt")
+
+	delete(host.fail, "w9:p9")
+	c.now = c.now.Add(backoffCap)
+	_, err := w.Apply(context.Background(), view(idleRow("a1", "w1:p1")))
+	require.NoError(t, err)
+	cleared := host.count("w9:p9")
+	assert.Greater(t, cleared, 1, "the backoff over, the orphan is cleared")
+
+	host.fail["w1:p1"] = true
+	working := idleRow("a1", "w1:p1")
+	working.Display = domain.DisplayWorking
+	for range 3 {
+		c.now = c.now.Add(backoffCap)
+		_, _ = w.Apply(context.Background(), view(working))
+	}
+	assert.Equal(t, cleared, host.count("w9:p9"), "a failing row is not the sweep's to repeat")
+}

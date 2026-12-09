@@ -64,3 +64,30 @@ func TestSidebarRowsReadTheTabsNameWithoutTheMark(t *testing.T) {
 	assert.Equal(t, "api", v.Groups[0].Rows[0].Title)
 	assert.Equal(t, []TabMark{{Tab: "w1:api", Label: TabLabel("api", "?"), Name: "api", Waiting: DisplayBlocked}}, v.Tabs)
 }
+
+// Option+Space on a Mac types a no-break space. A name written with one is
+// still a name: cutting it at the separator renamed the tab, marks on or off.
+func TestANoBreakSpaceInANameIsNotAMark(t *testing.T) {
+	own := "api\u00a0server"
+	assert.Equal(t, own, TabName(own))
+	assert.Equal(t, own, TabName(TabLabel(own, "?")), "and the mark still comes off it")
+	tabs := []Tab{
+		{ID: "w1:t1", Workspace: "w1", Label: own},
+		{ID: "w1:t2", Workspace: "w1", Label: "2024"},
+		{ID: "w1:t3", Workspace: "w1", Label: "007"},
+	}
+	assert.Empty(t, TabMarks(tabs, nil, false), "marks off: nothing carries one, nothing is touched")
+	var names []string
+	for _, m := range TabMarks(tabs, nil, true) {
+		names = append(names, m.Name)
+	}
+	assert.Equal(t, []string{own, "2024", "007"}, names, "a year or a padded number is a name, not the tab's place")
+
+	for _, glyph := range []string{"?", "✓", "!!", "B", "\uF418", "⚠\uFE0F"} {
+		assert.True(t, IsTabMark(glyph), glyph)
+		assert.Equal(t, "api", TabName(TabLabel("api", glyph)), glyph)
+	}
+	for _, glyph := range []string{"", " ", "ask", "? ?", "12", "?????"} {
+		assert.False(t, IsTabMark(glyph), "%q", glyph)
+	}
+}

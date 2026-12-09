@@ -18,6 +18,7 @@ type wireRequest struct {
 	Set       domain.SortMode      `json:"set,omitempty"`
 	Purge     bool                 `json:"purge,omitempty"`
 	Workspace domain.WorkspaceID   `json:"workspace,omitempty"`
+	Reapply   bool                 `json:"reapply,omitempty"`
 }
 
 type wireReply struct {

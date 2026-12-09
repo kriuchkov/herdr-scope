@@ -160,8 +160,14 @@ func readFaceTables(path string, tags ...string) (map[string][]byte, error) {
 			if tag != want {
 				continue
 			}
-			t := make([]byte, be32(directory[at+12:]))
-			if _, err = f.ReadAt(t, int64(be32(directory[at+8:]))); err != nil {
+			offset, length := int64(be32(directory[at+8:])), int64(be32(directory[at+12:]))
+			// The length is the file's word; a table cannot be longer than
+			// the file it sits in.
+			if info, statErr := f.Stat(); statErr != nil || offset+length > info.Size() {
+				return nil, badFont("table %q unreadable", tag)
+			}
+			t := make([]byte, length)
+			if _, err = f.ReadAt(t, offset); err != nil {
 				return nil, badFont("table %q unreadable", tag)
 			}
 			out[tag] = t

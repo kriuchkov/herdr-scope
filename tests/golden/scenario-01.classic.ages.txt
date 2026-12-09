@@ -11,7 +11,7 @@ Agents
    ✦ · 2h Rename the ledger columns
 
  notes
-   ❖
+   ❖ · ◌
 
 Spaces
  § · dashboard

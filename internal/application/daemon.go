@@ -23,6 +23,8 @@ const (
 	wakeDebounce = 50 * time.Millisecond
 	// housekeeping is the tick that runs periodic tasks.
 	housekeeping = time.Second
+	// controlDrain bounds the wait for the control channel's last answers.
+	controlDrain = 2 * time.Second
 	// viewReassert is how long the panel can sit in Herdr's own order after
 	// the server lost the sort override.
 	viewReassert = 15 * time.Second
@@ -97,6 +99,9 @@ type Daemon struct {
 	stopPump  context.CancelFunc
 	pumps     int
 	pumpMoves bool
+	// configVersion is the config file as last reloaded, however the reload
+	// was asked for.
+	configVersion string
 
 	mu      sync.Mutex
 	status  ports.DaemonStatus
@@ -187,14 +192,27 @@ func (d *Daemon) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	d.subscribe(runCtx, obs.Settings().MovesWorkspaces())
-	if d.deps.Control != nil {
+	served := make(chan struct{})
+	if d.deps.Control == nil {
+		close(served)
+	} else {
 		go func() {
+			defer close(served)
 			if serveErr := d.deps.Control.Serve(runCtx, d.handle); serveErr != nil && runCtx.Err() == nil {
 				d.deps.Logger.Error("control channel failed", "error", serveErr)
 			}
 		}()
 	}
-	return d.loop(runCtx)
+	err = d.loop(runCtx)
+	// The answer to the request that ended the loop — a stop — is still on
+	// its way out. Returning now ends the process under it, and the caller,
+	// hearing nothing, clears the sidebar a second time.
+	cancel()
+	select {
+	case <-served:
+	case <-time.After(controlDrain):
+	}
+	return err
 }
 
 func (d *Daemon) loop(ctx context.Context) error {
@@ -206,9 +224,8 @@ func (d *Daemon) loop(ctx context.Context) error {
 	tick := time.NewTicker(housekeeping)
 	defer tick.Stop()
 	tasks := d.periodicTasks()
-	configVersion := ""
 	if d.deps.Config != nil {
-		configVersion = d.deps.Config.Version()
+		d.configVersion = d.deps.Config.Version()
 	}
 
 	for {
@@ -241,8 +258,7 @@ func (d *Daemon) loop(ctx context.Context) error {
 			for i := range tasks {
 				tasks[i].maybeRun(ctx, now)
 			}
-			if d.deps.Config != nil && d.deps.Config.Version() != configVersion {
-				configVersion = d.deps.Config.Version()
+			if d.deps.Config != nil && d.deps.Config.Version() != d.configVersion {
 				d.reload(ctx)
 				sched.wake(now)
 			}
@@ -333,16 +349,26 @@ func (d *Daemon) switchView(ctx context.Context, request ports.ControlRequest) p
 		Sidebar: d.deps.Sidebar, Store: d.deps.SortModes, Managed: d.deps.Managed, Reloader: d.deps.Reloader,
 		Family: obs.HereFamily,
 	}
+	if request.Reapply {
+		// Re-installing the order in force chooses nothing.
+		toggle.Store = nil
+	}
 	next, err := toggle.Switch(ctx, obs.Mode(), request.Op, request.Set)
+	reply := ports.ControlReply{OK: true, Mode: string(next), Applied: true}
 	if err != nil {
 		d.deps.Logger.Warn("view switch failed", "error", err)
-		return ports.ControlReply{OK: true, Mode: string(obs.Mode()), Applied: false, Error: err.Error()}
+		reply.Error = err.Error()
+		// The panel switched and only remembering it failed: the daemon must
+		// follow, or its next reassert switches the panel back.
+		if !errors.Is(err, domain.ErrPersistence) {
+			return ports.ControlReply{OK: true, Mode: string(obs.Mode()), Applied: false, Error: err.Error()}
+		}
 	}
 	obs.SetMode(next)
 	d.mu.Lock()
 	d.status.Mode = string(next)
 	d.mu.Unlock()
-	return ports.ControlReply{OK: true, Mode: string(next), Applied: true}
+	return reply
 }
 
 // reload is UpdateConfiguration's daemon half: re-read, apply, repaint.
@@ -350,6 +376,10 @@ func (d *Daemon) reload(ctx context.Context) {
 	if d.deps.Config == nil {
 		return
 	}
+	// Before the read: a write that lands meanwhile is a newer version still.
+	// A reload asked for over the control channel counts as well — otherwise
+	// the next tick saw the same file as new and did it all over again.
+	d.configVersion = d.deps.Config.Version()
 	settings, warnings, err := d.deps.Config.Load(ctx)
 	if err != nil {
 		d.deps.Logger.Warn("config reload failed; keeping the previous configuration", "error", err)
@@ -485,6 +515,13 @@ func (d *Daemon) handle(ctx context.Context, request ports.ControlRequest) ports
 	case reply := <-call.reply:
 		return reply
 	case <-ctx.Done():
+		// The loop answers a stop and ends at once: both are ready then, and
+		// the answer is the one to give.
+		select {
+		case reply := <-call.reply:
+			return reply
+		default:
+		}
 		return ports.ControlReply{OK: false, Error: "stopping"}
 	}
 }

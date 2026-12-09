@@ -150,7 +150,8 @@ const tabBarSeparator = " · "
 // compose picks the longest candidate that fits. A path loses its leading
 // segments first — its information sits at the right end — while the branch,
 // short already and the reason for the line, is kept until the path has
-// nothing left to give.
+// nothing left to give. When not even the shortest fits it is cut to the
+// budget: a line one column too wide takes the whole status area with it.
 func compose(cwd, branch, home string, width, tabs, maxLen int) string {
 	if cwd == "" {
 		return ""
@@ -177,15 +178,32 @@ func compose(cwd, branch, home string, width, tabs, maxLen int) string {
 			return option
 		}
 	}
-	return options[len(options)-1]
+	last := []rune(options[len(options)-1])
+	return string(last[:budget-1]) + "…"
+}
+
+// underHome is the part of path below home, and whether path is home or
+// inside it: home must end where a segment ends, or /Users/samuel would read
+// as ~uel for /Users/sam. Case is ignored only for a Windows path, where a
+// drive letter comes in either; elsewhere /home/Bob is not /home/bob.
+func underHome(path, home string) (string, bool) {
+	if home == "" || len(path) < len(home) {
+		return "", false
+	}
+	head, rest := path[:len(home)], path[len(home):]
+	drive := len(home) > 1 && home[1] == ':'
+	if head != home && (!drive || !strings.EqualFold(head, home)) {
+		return "", false
+	}
+	return rest, rest == "" || rest[0] == '/'
 }
 
 // shortenPath is home-relative, forward-slashed and elided from the left.
 func shortenPath(cwd, home string, maxLength int) string {
 	text := strings.TrimRight(strings.ReplaceAll(cwd, `\`, "/"), "/")
 	h := strings.TrimRight(strings.ReplaceAll(home, `\`, "/"), "/")
-	if h != "" && strings.HasPrefix(strings.ToLower(text), strings.ToLower(h)) {
-		text = "~" + text[len(h):]
+	if rest, ok := underHome(text, h); ok {
+		text = "~" + rest
 	}
 	if len([]rune(text)) <= maxLength {
 		if text == "" {

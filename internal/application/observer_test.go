@@ -575,3 +575,29 @@ func TestGoingToAFoldLineOpensItForTheVisit(t *testing.T) {
 	assert.False(t, folded, "again: unfolded for good")
 	assert.Empty(t, folds.keys)
 }
+
+// The frame that turns the minute is drawn from the cached agent list, whose
+// tokens still say what Scope wrote before the question was answered.
+func TestAnsweredQuestionStaysAnsweredOnACachedFrame(t *testing.T) {
+	f := newFixture(agentAt("a1", "w1:p1", domain.StatusBlocked))
+	f.clock.advance(58500 * time.Millisecond)
+	frame(t, f)
+	require.Equal(t, domain.DisplayBlocked, f.sidebar.display("w1:p1"))
+
+	f.herdr.update(func(s *domain.Session) {
+		s.Agents[0].Status = domain.StatusIdle
+		s.Agents[0].Showing = domain.DisplayBlocked
+	})
+	f.clock.advance(1100 * time.Millisecond)
+	frame(t, f)
+	require.Equal(t, domain.DisplayIdle, f.sidebar.display("w1:p1"), "answered")
+	lists := f.herdr.lists
+
+	f.clock.advance(500 * time.Millisecond)
+	frame(t, f)
+	require.Equal(t, lists, f.herdr.lists, "the minute turned inside the heartbeat: no new list")
+	assert.Equal(t, domain.DisplayIdle, f.sidebar.display("w1:p1"))
+	f.clock.advance(10 * time.Minute)
+	frame(t, f)
+	assert.Equal(t, domain.DisplayIdle, f.sidebar.display("w1:p1"))
+}
