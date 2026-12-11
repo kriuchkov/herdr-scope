@@ -22,16 +22,27 @@ type Mapper struct {
 // Agents maps an agent list in Herdr's order. Entries without a pane or a
 // status are skipped; duplicate identities fall back to a less stable but
 // unique source.
+//
+// A session id that several panes report names none of them: a session
+// resumed in a second pane would otherwise take the first pane's memory by
+// Herdr's order alone. Each falls back to its terminal, which the memory
+// follows there and back.
 func (m Mapper) Agents(list []wireAgent) []domain.Agent {
 	out := make([]domain.Agent, 0, len(list))
 	used := map[domain.AgentID]bool{}
+	panes := map[domain.AgentID]int{}
 	for _, a := range list {
-		if a.PaneID == "" || a.AgentStatus == "" {
+		if id, ok := sessionID(a); ok && listed(a) {
+			panes[id]++
+		}
+	}
+	for _, a := range list {
+		if !listed(a) {
 			continue
 		}
 		agent := m.agent(a)
 		for _, candidate := range identities(a) {
-			if !used[candidate] {
+			if !used[candidate] && panes[candidate] < 2 {
 				agent.ID = candidate
 				break
 			}
@@ -78,15 +89,29 @@ func (m Mapper) agent(a wireAgent) domain.Agent {
 	return agent
 }
 
+// listed reports whether an entry becomes an agent at all.
+func listed(a wireAgent) bool {
+	return a.PaneID != "" && a.AgentStatus != ""
+}
+
+// sessionID is the id the agent's own session gives it, when Herdr reports one.
+func sessionID(a wireAgent) (domain.AgentID, bool) {
+	s := a.AgentSession
+	if s == nil || s.Value == "" {
+		return "", false
+	}
+	agent := s.Agent
+	if agent == "" {
+		agent = deref(a.Agent)
+	}
+	return domain.AgentID(fmt.Sprintf("%s:%s", agent, s.Value)), true
+}
+
 // identities lists an agent's possible ids, most stable first.
 func identities(a wireAgent) []domain.AgentID {
 	var ids []domain.AgentID
-	if s := a.AgentSession; s != nil && s.Value != "" {
-		agent := s.Agent
-		if agent == "" {
-			agent = deref(a.Agent)
-		}
-		ids = append(ids, domain.AgentID(fmt.Sprintf("%s:%s", agent, s.Value)))
+	if id, ok := sessionID(a); ok {
+		ids = append(ids, id)
 	}
 	if a.TerminalID != "" {
 		ids = append(ids, domain.AgentID("term:"+a.TerminalID))

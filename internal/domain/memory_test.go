@@ -34,6 +34,34 @@ func TestTrackFollowsAPaneMoveByTerminal(t *testing.T) {
 	assert.Equal(t, PaneID("w0:p2"), moved.Pane)
 }
 
+func TestTrackKeepsASharedSessionsMemoryWithItsTerminal(t *testing.T) {
+	m := NewMemory(nil)
+	owner := Agent{ID: "claude:s1", Pane: "w6:p1", Terminal: "term_a", Workspace: "w6", Status: StatusIdle}
+	m.Track([]Agent{owner})
+	s := m.Session(owner.ID)
+	s.Observe(with(owner, StatusWorking), at(0), noGrace())
+	s.Observe(owner, at(time.Second), noGrace())
+	require.NotNil(t, s.Done)
+
+	// Another pane resumes the same session: the mapper names both by terminal.
+	newcomer := Agent{ID: "term:term_b", Pane: "w3:p1", Terminal: "term_b", Workspace: "w3", Status: StatusIdle}
+	shared := owner
+	shared.ID = "term:term_a"
+	m.Track([]Agent{newcomer, shared})
+	held, ok := m.sessions[shared.ID]
+	require.True(t, ok, "the owner's memory did not follow its terminal")
+	assert.NotNil(t, held.Done, "the owner's tick was dropped")
+	assert.Nil(t, m.Session(newcomer.ID).Done, "the newcomer took the owner's memory")
+
+	// The newcomer quits: the session id is the owner's alone again.
+	m.Track([]Agent{owner})
+	back, ok := m.sessions[owner.ID]
+	require.True(t, ok, "the memory did not come back to the session id")
+	assert.NotNil(t, back.Done, "the held tick was lost on the way back")
+	assert.Equal(t, at(0), back.Activity.At, "the last turn was lost on the way back")
+	assert.Equal(t, PaneID("w6:p1"), back.Pane)
+}
+
 func TestTrackReleasesAgentsThatLeft(t *testing.T) {
 	m := NewMemory(nil)
 	a := idleAgent()
