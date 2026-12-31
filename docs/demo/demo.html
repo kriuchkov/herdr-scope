@@ -23,7 +23,7 @@ html, body { margin: 0; background: #000; }
 <div id="screen"></div>
 <script>
 const COLS = 96, ROWS = 37, SIDE = 34, PANE = SIDE + 1;
-const STEP_MS = 150, FRAMES = 100;
+const STEP_MS = 150, FRAMES = 128;
 
 // Herdr's catppuccin chrome and Scope's dark palette as shipped.
 const C = { o0: '#6c7086', head: '#a6adc8', text: '#cdd6f4', rule: '#313244', accent: '#89b4fa', tabInk: '#11111b', focus: '#232636', chip: '#313244' };
@@ -38,12 +38,15 @@ const resting = (step) => Math.floor(step / 5) % 2 === 1;
 // The story, in frames: prefix+m folds acme to one line; billing finishes
 // and stays under it; limits asks; prefix+u jumps to the question, the answer
 // sends it back to work; prefix+u again lands on billing and takes its tick;
-// prefix+m unfolds acme.
-const T = { fold: 16, done: 26, ask: 34, jump1: 46, type: 52, answer: 56, jump2: 68, unfold: 84 };
+// prefix+down moves acme under dashboard, in the user's own order; prefix+t
+// pins it on top; prefix+m unfolds it.
+const T = { fold: 16, done: 26, ask: 34, jump1: 46, type: 52, answer: 56, jump2: 68, move: 84, pin: 98, unfold: 112 };
 const KEYS = [
   { at: T.fold, key: 'ctrl+b m', says: 'fold this folder' },
   { at: T.jump1, key: 'ctrl+b u', says: 'jump to the next agent waiting on you' },
   { at: T.jump2, key: 'ctrl+b u', says: 'jump to the next agent waiting on you' },
+  { at: T.move, key: 'ctrl+b ↓', says: 'move this project: the order is yours now' },
+  { at: T.pin, key: 'ctrl+b t', says: 'pin it on top' },
   { at: T.unfold, key: 'ctrl+b m', says: 'unfold it' },
 ];
 
@@ -71,6 +74,8 @@ function scene(f) {
   return {
     focus: f < T.jump1 ? 'acme' : f < T.jump2 ? 'limits' : 'billing',
     folded: f >= T.fold && f < T.unfold,
+    manual: f >= T.move,
+    pinned: f >= T.pin ? 'acme' : '',
     key: KEYS.find((k) => f >= k.at - 6 && f < k.at + 4),
     agents: [
       { ws: 'acme', kind: 'claude', st: 'working', title: 'Plan the onboarding' },
@@ -147,7 +152,7 @@ function frame(f) {
   put(below, SIDE - 5, 'menu', C.o0);
   put(below + 1, 0, '─'.repeat(SIDE), C.rule);
   put(below + 2, 1, 'agents', C.head, true);
-  put(below + 2, SIDE - 7, 'active', C.accent, true);
+  put(below + 2, SIDE - 7, s.manual ? 'manual' : 'active', C.accent, true);
 
   // Agents: each entry is its lines, and the focused one is filled whole. A
   // folded family is one line, `▸ acme · Λ ⣯ +4`: how many it hides, behind
@@ -155,9 +160,12 @@ function frame(f) {
   // A blank row ends each family, except between two of one agent each.
   const row = (a, indent) => [indent, [[LOGO[a.kind], logoFg(a)], [lead(a, step) + a.title, titleFg(a), a.st === 'working']]];
   const single = (fam) => fam && fam.members.length === 1;
+  const name = (fam) => fam.root + (s.pinned === fam.root ? ' ★' : '');
+  const families = [...FAMILIES];
+  if (s.manual && !s.pinned) families.splice(1, 0, families.shift());
   const entries = [];
-  FAMILIES.forEach((fam, gi) => {
-    const tight = gi === FAMILIES.length - 1 || (single(fam) && single(FAMILIES[gi + 1]));
+  families.forEach((fam, gi) => {
+    const tight = gi === families.length - 1 || (single(fam) && single(families[gi + 1]));
     const folded = s.folded && fam.root === 'acme';
     const members = fam.members.map(agentOf);
     const shown = members.filter((a) => !folded || waiting(a) || a.ws === s.focus);
@@ -165,13 +173,13 @@ function frame(f) {
     if (folded) {
       const busy = hidden.find((a) => a.st === 'working');
       const count = (busy ? LOGO[busy.kind] + ' ' + SPIN[step % SPIN.length] + ' ' : '') + '+' + hidden.length;
-      const fold = { lines: [[1, [['▸ ' + fam.root, S.subtle, true], [count, busy ? brand(busy.kind) : S.stale]]]] };
+      const fold = { lines: [[1, [['▸ ' + name(fam), S.subtle, true], [count, busy ? brand(busy.kind) : S.stale]]]] };
       if (!shown.length && !tight) fold.lines.push(null);
       entries.push(fold);
     }
     shown.forEach((a, i) => {
       const lines = [];
-      if (i === 0 && !folded) lines.push([1, [[fam.root, S.subtle, true]]]);
+      if (i === 0 && !folded) lines.push([1, [[name(fam), S.subtle, true]]]);
       if (a.ws === fam.root) {
         lines.push(row(a, 3));
       } else {
