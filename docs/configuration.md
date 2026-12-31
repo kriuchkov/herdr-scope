@@ -8,7 +8,7 @@ daemon applies it at once. Hand edits are picked up within two seconds.
 | Option | Default | Does |
 | --- | --- | --- |
 | `agents_panel` | `plugin` | Scope's Agents panel, or `herdr` for Herdr's own |
-| `order` | `active` | `active` grouped by activity, `recent` flat, `here` only the focused workspace and its family, `off` Herdr's order |
+| `order` | `active` | `active` grouped by activity, `recent` flat, `here` only the focused workspace and its family, `manual` [your own](#your-own-order), `off` Herdr's order |
 | `layout` | `classic` | `classic`: the logo in a cell of its own colour (`§ · ✓ title`); `compact`: one cell per line (`§ ✓ title`) |
 | `variant` | `auto` | `font`, `text` (plain Unicode) or `none`; `auto` uses the font only where the terminal can draw it |
 | `space_mark` | `logo` | `logo`: a workspace's mark in Spaces is the logo of the agent its state speaks for; `state`: the state mark, plus a line naming its agents in `classic` |
@@ -86,14 +86,47 @@ command = "kriuchkov.herdr-scope.fold"
 description = "Agents: fold <-> unfold this folder"
 
 [[keys.command]]
+key = "prefix+t"
+type = "plugin_action"
+command = "kriuchkov.herdr-scope.pin"
+description = "Agents: pin this project on top <-> unpin"
+
+[[keys.command]]
+key = "prefix+up"
+type = "plugin_action"
+command = "kriuchkov.herdr-scope.move-up"
+description = "Agents: move this project up"
+
+[[keys.command]]
+key = "prefix+down"
+type = "plugin_action"
+command = "kriuchkov.herdr-scope.move-down"
+description = "Agents: move this project down"
+
+[[keys.command]]
 key = "prefix+comma"
 type = "plugin_action"
 command = "kriuchkov.herdr-scope.settings"
 description = "herdr-scope settings"
 ```
 
-Other actions (`view-toggle`, `view-native`, `state-start`, …) bind the same way; `herdr plugin
+Other actions (`view-manual`, `view-toggle`, `view-native`, `state-start`, …) bind the same way; `herdr plugin
 action list` names them all.
+
+## Your own order
+
+A project is a workspace with the folders and worktrees under it. It moves whole; inside it
+agents still go by activity.
+
+- **Pin** (`pin`): the project stands on top in `active`, `here` and `manual`, marked `★`.
+- **Move** (`move-up`, `move-down`): one place past its neighbour. The first move starts from the
+  order on screen and switches the panel to `manual`. A pinned project moves among the pinned
+  and switches nothing.
+- `view-manual` goes back to your order and out of it; `active` and `recent` do not lose it.
+- A project the order does not know comes last. A closed one keeps its place.
+
+Both are kept by folder in the plugin's state directory (`pins`, `manual-order`), so they
+survive a Herdr restart.
 
 ## Idle tiers
 

@@ -180,10 +180,10 @@ func Fields() []Field {
 		{
 			Key:     FieldOrder,
 			Kind:    KindEnum,
-			Options: []string{"active", "recent", "here", "off"},
+			Options: []string{"active", "recent", "here", "manual", "off"},
 			Virtual: true,
 			Help: "Agents panel order: active (grouped, busiest first, stale last), recent (flat, by activity), here " +
-				"(active, only the focused workspace and its family) or off (Herdr's own order). Applies while agents_panel is plugin.",
+				"(active, only the focused workspace and its family), manual (where you moved each project) or off (Herdr's own order). Applies while agents_panel is plugin.",
 		},
 		boolField(
 			"reorder_workspaces",

@@ -455,3 +455,34 @@ func (s *slowControlServer) Serve(ctx context.Context, handler ports.ControlHand
 	close(s.left)
 	return err
 }
+
+func TestDaemonAMoveSwitchesToTheManualOrder(t *testing.T) {
+	f := newDaemonFixture(t)
+	cancel := f.start(t)
+	defer cancel()
+	f.stream(t)
+	eventually(t, func() bool { return len(f.sidebar.last().Groups) == 1 }, "never painted")
+	ask := func(request ports.ControlRequest) ports.ControlReply { return f.handler(context.Background(), request) }
+
+	reply := ask(ports.ControlRequest{Cmd: ports.ControlPin, Workspace: "w1"})
+	assert.Equal(t, ports.ControlReply{OK: true, Family: "project", Pinned: true, Mode: "active"}, reply)
+	reply = ask(ports.ControlRequest{Cmd: ports.ControlMove, Workspace: "w1", Up: true})
+	assert.Equal(t, ports.ControlReply{OK: true, Family: "project", Pinned: true, Mode: "active"}, reply, "a pinned one moves in place")
+	assert.Zero(t, f.store.saves)
+
+	require.True(t, ask(ports.ControlRequest{Cmd: ports.ControlPin, Workspace: "w1"}).OK)
+	reply = ask(ports.ControlRequest{Cmd: ports.ControlMove, Workspace: "w1", Up: true})
+	assert.True(t, reply.OK)
+	assert.Equal(t, "manual", reply.Mode)
+	assert.Equal(t, domain.SortManual, f.store.mode, "the switch is a choice and is remembered")
+	eventually(t, func() bool { return f.sidebar.last().Mode == domain.SortManual }, "the frame did not follow")
+
+	reply = ask(ports.ControlRequest{Cmd: ports.ControlView, Op: domain.SortHereToggle})
+	assert.Equal(t, "here", reply.Mode)
+	reply = ask(ports.ControlRequest{Cmd: ports.ControlView, Op: domain.SortHereToggle})
+	assert.Equal(t, "manual", reply.Mode, "here goes back to the order it was entered from")
+
+	reply = ask(ports.ControlRequest{Cmd: ports.ControlMove, Workspace: "w9"})
+	assert.False(t, reply.OK)
+	assert.Contains(t, reply.Error, "w9")
+}

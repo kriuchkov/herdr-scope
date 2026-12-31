@@ -72,10 +72,16 @@ type SortModeStore interface {
 }
 
 // FoldStore persists the families folded in the Agents panel, by
-// domain.FoldKey.
+// domain.FamilyKey.
 type FoldStore interface {
 	LoadFolds() ([]string, error)
 	SaveFolds(keys []string) error
+}
+
+// ArrangementStore persists what the user pinned and ordered by hand.
+type ArrangementStore interface {
+	LoadArrangement() (domain.Arrangement, error)
+	SaveArrangement(arrangement domain.Arrangement) error
 }
 
 // SidebarWriter projects a SidebarView onto the host.

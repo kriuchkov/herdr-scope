@@ -14,8 +14,8 @@ type SortKeys struct {
 	// Pane ranks the row by its own last activity, minute-grained; empty
 	// when the agent has no activity stamp (such rows sort last).
 	Pane string
-	// Workspace ranks the row's whole workspace: its worktree family's most
-	// recent member first, the family's checkout before its worktrees, then
+	// Workspace ranks the row's whole workspace: where the user put its family
+	// (Arrangement), then its worktree family's most recent member first, the family's checkout before its worktrees, then
 	// the workspace's own activity, with the id as tie-break.
 	Workspace string
 	// Tab ranks the panes of one split screen as a unit, the pane the others
@@ -97,8 +97,9 @@ func (r ranking) family(ws WorkspaceID) WorkspaceID {
 // with the folder: a family ranks by its most recent member and stays
 // contiguous, parent first. When the parent runs no agent the members still
 // stay together, under a synthesised parent row (orphanRepo: the folder's
-// name, or the repository's).
-func rank(entries []orderEntry, tree WorktreeTree) ranking {
+// name, or the repository's). places puts families ahead of that ranking
+// (Arrangement.places).
+func rank(entries []orderEntry, tree WorktreeTree, places map[WorkspaceID]string) ranking {
 	r := ranking{
 		pane: make(map[PaneID]string, len(entries)), workspace: map[WorkspaceID]string{},
 		tab: make(map[PaneID]string, len(entries)), parentOf: map[WorkspaceID]WorkspaceID{},
@@ -161,7 +162,7 @@ func rank(entries []orderEntry, tree WorktreeTree) ranking {
 		if f == ws && !peers[ws] {
 			depth = "1"
 		}
-		r.workspace[ws] = familyKey[f] + "-" + string(f) + "-" + depth + "-" + own[ws] + "-" + string(ws)
+		r.workspace[ws] = places[f] + familyKey[f] + "-" + string(f) + "-" + depth + "-" + own[ws] + "-" + string(ws)
 	}
 	rankTabs(entries, minutes, &r)
 	return r
@@ -204,7 +205,7 @@ func rankTabs(entries []orderEntry, minutes []string, r *ranking) {
 func displayOrder(entries []orderEntry, mode SortMode, r ranking) []orderEntry {
 	out := append([]orderEntry(nil), entries...)
 	switch mode {
-	case SortActive, SortHere:
+	case SortActive, SortHere, SortManual:
 		sort.SliceStable(out, func(i, j int) bool { return compareActive(out[i], out[j], r) < 0 })
 	case SortRecent:
 		sort.SliceStable(out, func(i, j int) bool {

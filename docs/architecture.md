@@ -65,7 +65,7 @@ socket disappears.
 | --- | --- |
 | `herdr` | socket client (herdr-api transport, own wire DTOs), events, CLI calls |
 | `sidebar` | glyphs, palette, tokens, the write cache, tab marks, the managed sidebar block, golden renderer |
-| `state` | `state.json`, view mode, folds: atomic JSON, corrupt files quarantined |
+| `state` | `state.json`, view mode, folds, pins and the manual order: atomic writes, corrupt files quarantined |
 | `config` | the plugin's `config.toml` (line-preserving edits) and Herdr's managed blocks |
 | `git` | reads `.git`, `gitdir:`, `commondir`; never runs `git` |
 | `appearance` | the desktop's light/dark: `defaults`, `gsettings`, the registry |

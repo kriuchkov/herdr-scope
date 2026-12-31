@@ -400,25 +400,89 @@ type FoldFamily struct {
 
 // Execute asks the daemon and says what it did.
 func (u FoldFamily) Execute(ctx context.Context) (string, error) {
-	var ws domain.WorkspaceID
-	if u.Focus != nil {
-		if _, focused, err := u.Focus.FocusedPane(ctx); err == nil {
-			ws = focused
-		}
-	}
-	reply, err := u.Control.Request(ctx, ports.ControlRequest{Cmd: ports.ControlFold, Workspace: ws})
+	reply, err := askOfFocused(ctx, u.Control, u.Focus, ports.ControlRequest{Cmd: ports.ControlFold})
 	if err != nil {
-		return "", ErrNotRunning
-	}
-	if !reply.OK {
-		return "", fmt.Errorf("%w: fold: %s", domain.ErrConfiguration, reply.Error)
+		return "", err
 	}
 	note := "fold: " + reply.Family + " unfolded"
 	if reply.Folded {
 		note = "fold: " + reply.Family + " folded"
 	}
-	if mode, ok := domain.ParseSortMode(reply.Mode); ok && !mode.Folds() {
-		note += " (the Agents panel folds in the active and here orders)"
+	return note + outsideGrouped(reply.Mode, "the Agents panel folds"), nil
+}
+
+// PinFamily is the pin action: the daemon pins the focused workspace's family
+// on top of the Agents panel, or unpins it.
+type PinFamily struct {
+	Control ports.DaemonControl
+	Focus   ports.PaneFocus
+}
+
+// Execute asks the daemon and says what it did.
+func (u PinFamily) Execute(ctx context.Context) (string, error) {
+	reply, err := askOfFocused(ctx, u.Control, u.Focus, ports.ControlRequest{Cmd: ports.ControlPin})
+	if err != nil {
+		return "", err
 	}
-	return note, nil
+	note := "pin: " + reply.Family + " unpinned"
+	if reply.Pinned {
+		note = "pin: " + reply.Family + " pinned"
+	}
+	return note + outsideGrouped(reply.Mode, "pins stand on top"), nil
+}
+
+// MoveFamily is the move action: the daemon moves the focused workspace's
+// family one place up or down the user's own order.
+type MoveFamily struct {
+	Control ports.DaemonControl
+	Focus   ports.PaneFocus
+}
+
+// Execute asks the daemon and says what it did.
+func (u MoveFamily) Execute(ctx context.Context, up bool) (string, error) {
+	reply, err := askOfFocused(ctx, u.Control, u.Focus, ports.ControlRequest{Cmd: ports.ControlMove, Up: up})
+	if err != nil {
+		return "", err
+	}
+	way, end := "down", "last"
+	if up {
+		way, end = "up", "first"
+	}
+	note := "move: " + reply.Family + " is already " + end
+	if reply.Moved {
+		note = "move: " + reply.Family + " moved " + way
+	}
+	if reply.Pinned {
+		note += " among the pinned"
+	}
+	return note + outsideGrouped(reply.Mode, "pins stand on top"), nil
+}
+
+// askOfFocused sends the daemon a request about the focused workspace's
+// family.
+func askOfFocused(
+	ctx context.Context, control ports.DaemonControl, focus ports.PaneFocus, request ports.ControlRequest,
+) (ports.ControlReply, error) {
+	if focus != nil {
+		if _, focused, err := focus.FocusedPane(ctx); err == nil {
+			request.Workspace = focused
+		}
+	}
+	reply, err := control.Request(ctx, request)
+	if err != nil {
+		return reply, ErrNotRunning
+	}
+	if !reply.OK {
+		return reply, fmt.Errorf("%w: %s: %s", domain.ErrConfiguration, request.Cmd, reply.Error)
+	}
+	return reply, nil
+}
+
+// outsideGrouped says where to see what an action did, when the panel is in
+// an order that does not show it.
+func outsideGrouped(mode, what string) string {
+	if m, ok := domain.ParseSortMode(mode); !ok || m.Folds() {
+		return ""
+	}
+	return " (" + what + " in the active, here and manual orders)"
 }

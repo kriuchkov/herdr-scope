@@ -162,3 +162,19 @@ func TestFoldCountColours(t *testing.T) {
 	assert.LessOrEqual(t, len(count.Rules), ruleLimit)
 	assert.Contains(t, layout.TOML(), `{ starts_with = "+", fg = "`)
 }
+
+func TestThePinMarksAFamilysTopLine(t *testing.T) {
+	p := textPresentation()
+	view, line, search := foldedView(domain.Fold{Root: "w1", Label: "acme", Hidden: 2, Pinned: true})
+	assert.Equal(t, "▸ acme ★", val(t, p.PaneTokens(view, line, 0), "fold"), "the count stays in its own cell")
+
+	search.Pinned = true
+	assert.NotContains(t, val(t, p.PaneTokens(view, search, 0), "group"), "★", "a member's header is not the family's")
+
+	search.OrphanRepo = "acme"
+	assert.Equal(t, "acme ★", val(t, p.PaneTokens(view, search, 0), "group_parent"), "a synthesised parent row is")
+
+	root := search
+	root.OrphanRepo, root.Tree, root.Label = "", domain.TreeRoot, "acme"
+	assert.Equal(t, "acme ★", val(t, p.PaneTokens(view, root, 0), "group"))
+}

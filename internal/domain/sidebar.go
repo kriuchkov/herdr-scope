@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"cmp"
+	"time"
+)
 
 // TreePosition is where a group sits in the worktree tree.
 type TreePosition int
@@ -67,6 +70,8 @@ type SidebarGroup struct {
 	Stale bool
 	// Header is true for the run that carries the workspace header.
 	Header bool
+	// Pinned is true when the group's family is pinned on top.
+	Pinned bool
 	// Gap is true when a blank row follows the run.
 	Gap  bool
 	Rows []SidebarRow
@@ -142,6 +147,8 @@ type SidebarInput struct {
 	Folded  map[WorkspaceID]bool
 	Focused WorkspaceID
 	Opened  map[WorkspaceID]bool
+	// Arrangement is what the user pinned and ordered by hand.
+	Arrangement Arrangement
 	// Tree is ResolveTree(Workspaces, Policy.NestFolders, Home) when the
 	// caller keeps it between frames; nil resolves it here.
 	Tree *WorktreeTree
@@ -179,7 +186,8 @@ func BuildSidebar(in SidebarInput) SidebarView {
 	} else {
 		tree = ResolveTree(in.Workspaces, in.Policy.NestFolders, in.Home)
 	}
-	ranks := rank(entries, tree)
+	roots, keys := families(in, tree)
+	ranks := rank(entries, tree, in.Arrangement.places(roots, keys, in.Mode))
 	grouped := in.Mode.Grouped(in.HostGrouped)
 	ordered := displayOrder(entries, in.Mode, ranks)
 	ranks = detachStrays(ordered, ranks)
@@ -202,7 +210,13 @@ func BuildSidebar(in SidebarInput) SidebarView {
 	}
 	builder := rowBuilder{
 		in: in, ranks: ranks, grouped: grouped, labels: labels, tabLabels: tabLabels,
-		displays: displays, since: since, folders: folders,
+		displays: displays, since: since, folders: folders, pinned: map[WorkspaceID]bool{},
+	}
+	if in.Mode.Folds() {
+		// The pins stand on top in the same orders that fold.
+		for root, key := range keys {
+			builder.pinned[root] = in.Arrangement.IsPinned(key)
+		}
 	}
 
 	if !grouped {
@@ -218,7 +232,7 @@ func BuildSidebar(in SidebarInput) SidebarView {
 	}
 	// Furniture is pinned to the rows as the panel shows them, so it is laid
 	// out after the folds took theirs.
-	folds := fold(ordered, in, tree, displays)
+	folds := fold(ordered, in, tree, displays, builder.pinned)
 	builder.carriers, builder.borrow = folds.carriers, folds.borrow
 	builder.index(folds.shown)
 	view.Groups = builder.groups(folds.shown, stale)
@@ -226,6 +240,32 @@ func BuildSidebar(in SidebarInput) SidebarView {
 		view.Folded = append(view.Folded, builder.row(e))
 	}
 	return view
+}
+
+// families are the roots of the session's families in Herdr's order, any that
+// only an agent names last, and each one's FamilyKey.
+func families(in SidebarInput, tree WorktreeTree) ([]WorkspaceID, map[WorkspaceID]string) {
+	named := make(map[WorkspaceID]string, len(in.Workspaces))
+	for _, ws := range in.Workspaces {
+		named[ws.ID] = FamilyKey(ws)
+	}
+	var roots []WorkspaceID
+	keys := map[WorkspaceID]string{}
+	add := func(ws WorkspaceID) {
+		root := tree.Root(ws)
+		if _, seen := keys[root]; seen || root == "" {
+			return
+		}
+		roots = append(roots, root)
+		keys[root] = cmp.Or(named[root], string(root))
+	}
+	for _, ws := range in.Workspaces {
+		add(ws.ID)
+	}
+	for _, a := range in.Agents {
+		add(a.Agent.Workspace)
+	}
+	return roots, keys
 }
 
 func workspaceLabels(workspaces []Workspace) map[WorkspaceID]string {
@@ -269,6 +309,8 @@ type rowBuilder struct {
 	carriers  map[PaneID]*Fold
 	borrow    map[PaneID]Agent
 	folders   map[WorkspaceID]bool
+	// pinned are the roots of the families pinned on top.
+	pinned map[WorkspaceID]bool
 
 	heads     map[PaneID]bool
 	tails     map[PaneID]bool
@@ -501,7 +543,7 @@ func (b *rowBuilder) places(order []WorkspaceID, folded map[WorkspaceID]bool) ma
 func (b *rowBuilder) newGroup(ws WorkspaceID, header bool, p place, stale map[WorkspaceID]bool) SidebarGroup {
 	return SidebarGroup{
 		Workspace: ws, Label: labelOf(b.labels, ws), Tree: p.tree, OrphanRepo: p.parent,
-		Header: header, Stale: stale[ws], Folder: b.folders[ws],
+		Header: header, Stale: stale[ws], Folder: b.folders[ws], Pinned: b.pinned[b.ranks.family(ws)],
 	}
 }
 

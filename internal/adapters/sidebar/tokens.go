@@ -48,6 +48,17 @@ const (
 	openMark = "▾"
 )
 
+// pinMark follows the name of a family pinned on top.
+const pinMark = "★"
+
+// pinnedName is a family's name on its top line, marked when it is pinned.
+func pinnedName(name string, pinned bool) string {
+	if pinned {
+		return name + " " + pinMark
+	}
+	return name
+}
+
 // zwsp carries indentation: Herdr trims leading whitespace off a token
 // value, and a zero-width space is a format character, not whitespace.
 const zwsp = "\u200B"
@@ -235,10 +246,11 @@ func blankLine(tokens Tokens) {
 // The value is what colours the count cell (see foldLine): a pane holds too
 // few tokens for a cell per vendor.
 func (p Presentation) foldTokens(tokens Tokens, f domain.Fold, step int64) {
-	head := foldMark + " " + f.Label
+	head := foldMark
 	if f.Open {
-		head = openMark + " " + f.Label
+		head = openMark
 	}
+	head += " " + pinnedName(f.Label, f.Pinned)
 	tail := ""
 	if f.Hidden > 0 {
 		tail = "+" + strconv.Itoa(f.Hidden)
@@ -364,20 +376,20 @@ func (p Presentation) showsAge(state domain.DisplayState) bool {
 // groupTokens is the furniture: the header on the run's first row (faded with
 // its workspace when every agent there is stale), a synthesised parent row
 // above the first member of a family whose parent runs no agent, and a
-// spacer on the run's last row. A fold line stands in for the parent row.
+// spacer on the run's last row. The family's top line wears the pin. A fold line stands in for the parent row.
 // Under either, the header sits on a continuation line.
 func (p Presentation) groupTokens(tokens Tokens, group domain.SidebarGroup, index int) {
 	if index == 0 && group.Header {
 		folded := group.Rows[0].Fold != nil
 		synthesised := group.OrphanRepo != "" && !folded
-		label := p.branch(group, folded || synthesised) + group.Label
+		label := p.branch(group, folded || synthesised) + pinnedName(group.Label, group.Pinned && group.Tree == domain.TreeRoot)
 		if group.Stale {
 			tokens.set(tokenGroupStale, label)
 		} else {
 			tokens.set(tokenGroup, label)
 		}
 		if synthesised {
-			tokens.set(tokenGroupParent, group.OrphanRepo)
+			tokens.set(tokenGroupParent, pinnedName(group.OrphanRepo, group.Pinned))
 		}
 	}
 	if index == len(group.Rows)-1 && group.Gap {

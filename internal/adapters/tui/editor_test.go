@@ -351,7 +351,9 @@ func TestOrderOffersHere(t *testing.T) {
 	assert.True(t, b.requests[0].OrderChanged)
 
 	press(t, e, "l")
-	assert.Equal(t, "off", value(t, e, config.FieldOrder), "here steps on like any other order")
+	assert.Equal(t, "manual", value(t, e, config.FieldOrder), "here steps on like any other order")
+	press(t, e, "l")
+	assert.Equal(t, "off", value(t, e, config.FieldOrder))
 }
 
 func TestQuitAsksOnceWhenDirty(t *testing.T) {

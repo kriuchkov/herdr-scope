@@ -304,6 +304,20 @@ func TestScopeAgainstARealHerdr(t *testing.T) {
 	e.eventually(func() bool { return e.focusedPane() == thirdPane }, "the third tab did not take the focus")
 	e.invoke("jump")
 	e.eventually(func() bool { return e.focusedPane() == other }, "jump did not focus the asking pane: %s", e.focusedPane())
+
+	t.Log("a pin and a move put the project where the user says")
+	place := func(prefix string) func() bool {
+		return func() bool { return strings.HasPrefix(e.agents()[other].Tokens["ws_key"], prefix) }
+	}
+	require.True(t, place("0")(), "by activity until then")
+	e.invoke("pin")
+	e.eventually(place("p"), "the pin did not reach the sort key")
+	e.invoke("pin")
+	e.eventually(place("0"), "the project stayed pinned")
+	e.invoke("move-up")
+	e.eventually(place("m"), "the move did not switch the panel to the manual order")
+	e.invoke("view-manual")
+	e.eventually(place("0"), "the panel did not go back to activity")
 }
 
 func (e *env) focusedPane() string {

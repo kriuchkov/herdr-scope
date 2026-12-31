@@ -19,6 +19,7 @@ type wireRequest struct {
 	Purge     bool                 `json:"purge,omitempty"`
 	Workspace domain.WorkspaceID   `json:"workspace,omitempty"`
 	Reapply   bool                 `json:"reapply,omitempty"`
+	Up        bool                 `json:"up,omitempty"`
 }
 
 type wireReply struct {
@@ -31,6 +32,8 @@ type wireReply struct {
 	Panes   []domain.PaneID `json:"panes,omitempty"`
 	Family  string          `json:"family,omitempty"`
 	Folded  bool            `json:"folded,omitempty"`
+	Pinned  bool            `json:"pinned,omitempty"`
+	Moved   bool            `json:"moved,omitempty"`
 }
 
 type wireStatus struct {
@@ -58,7 +61,7 @@ type wireStatus struct {
 func replyToWire(reply ports.ControlReply) wireReply {
 	w := wireReply{
 		OK: reply.OK, Error: reply.Error, Mode: reply.Mode, Applied: reply.Applied, Stopped: reply.Stopped,
-		Panes: reply.Panes, Family: reply.Family, Folded: reply.Folded,
+		Panes: reply.Panes, Family: reply.Family, Folded: reply.Folded, Pinned: reply.Pinned, Moved: reply.Moved,
 	}
 	if reply.Status != nil {
 		status := wireStatus(*reply.Status)
@@ -70,7 +73,7 @@ func replyToWire(reply ports.ControlReply) wireReply {
 func replyFromWire(w wireReply) ports.ControlReply {
 	reply := ports.ControlReply{
 		OK: w.OK, Error: w.Error, Mode: w.Mode, Applied: w.Applied, Stopped: w.Stopped,
-		Panes: w.Panes, Family: w.Family, Folded: w.Folded,
+		Panes: w.Panes, Family: w.Family, Folded: w.Folded, Pinned: w.Pinned, Moved: w.Moved,
 	}
 	if w.Status != nil {
 		status := ports.DaemonStatus(*w.Status)

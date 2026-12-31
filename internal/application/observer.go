@@ -27,8 +27,8 @@ const (
 	recordMaxAge = 30 * 24 * time.Hour
 )
 
-// ObserverDeps are the observer's ports. Activity, Repositories, Mover and
-// Folds may be nil.
+// ObserverDeps are the observer's ports. Activity, Repositories, Mover, Folds
+// and Arrangement may be nil.
 type ObserverDeps struct {
 	Agents       ports.AgentSource
 	Session      ports.SessionSource
@@ -39,6 +39,7 @@ type ObserverDeps struct {
 	Host         ports.HostConfig
 	Mover        ports.WorkspaceMover
 	Folds        ports.FoldStore
+	Arrangement  ports.ArrangementStore
 	Clock        ports.Clock
 	Logger       ports.Logger
 }
@@ -49,6 +50,8 @@ type Observer struct {
 	deps     ObserverDeps
 	settings ports.Settings
 	mode     domain.SortMode
+	// hereFrom is the grouped order the here view was entered from.
+	hereFrom domain.SortMode
 	memory   *domain.Memory
 
 	session domain.Session
@@ -59,10 +62,11 @@ type Observer struct {
 	// event's. hereFamily is the family the here view was last given.
 	focused    domain.WorkspaceID
 	hereFamily []domain.WorkspaceID
-	// folds are the folded families' keys (domain.FoldKey); opened are the
+	// folds are the folded families' keys (domain.FamilyKey); opened are the
 	// folded roots open for a visit, until the focus leaves them.
 	folds       map[string]bool
 	opened      map[domain.WorkspaceID]bool
+	arrangement domain.Arrangement
 	sessionAt   time.Time
 	agentsAt    time.Time
 	needSession bool
@@ -126,6 +130,13 @@ func NewObserver(deps ObserverDeps, settings ports.Settings, mode domain.SortMod
 			o.folds[key] = true
 		}
 	}
+	if deps.Arrangement != nil {
+		arrangement, err := deps.Arrangement.LoadArrangement()
+		if err != nil {
+			deps.Logger.Warn("pins or manual order unreadable", "error", err)
+		}
+		o.arrangement = arrangement
+	}
 	return o
 }
 
@@ -145,9 +156,16 @@ func (o *Observer) Mode() domain.SortMode { return o.mode }
 
 // SetMode switches the panel order the projection is computed for.
 func (o *Observer) SetMode(mode domain.SortMode) {
+	if mode == domain.SortHere && (o.mode == domain.SortActive || o.mode == domain.SortManual) {
+		o.hereFrom = o.mode
+	}
 	o.mode = mode
 	o.stale = true
 }
+
+// HereFrom is the order the here view goes back to; empty when it was not
+// entered from a grouped one.
+func (o *Observer) HereFrom() domain.SortMode { return o.hereFrom }
 
 // Stats returns a copy of the observer's counters.
 func (o *Observer) Stats() ObserverStats { return o.stats }
@@ -335,7 +353,7 @@ func (o *Observer) project(ctx context.Context, now time.Time, grouped bool) {
 	o.view = domain.BuildSidebar(domain.SidebarInput{
 		At: now, Mode: o.mode, HostGrouped: grouped, Policy: o.settings.Policy,
 		Workspaces: o.session.Workspaces, Tabs: o.session.Tabs, Home: o.session.Home, Agents: observed,
-		Folded: o.folded(), Focused: o.focused, Opened: o.opened, Tree: &o.tree,
+		Folded: o.folded(), Focused: o.focused, Opened: o.opened, Arrangement: o.arrangement, Tree: &o.tree,
 	})
 	o.stale, o.projectedAt, o.grouped, o.due = false, now, grouped, time.Time{}
 	if len(deadlines) > 0 {
@@ -410,39 +428,48 @@ func (o *Observer) followHere(ctx context.Context) {
 func (o *Observer) folded() map[domain.WorkspaceID]bool {
 	out := map[domain.WorkspaceID]bool{}
 	for _, ws := range o.session.Workspaces {
-		if o.folds[domain.FoldKey(ws)] {
+		if o.folds[domain.FamilyKey(ws)] {
 			out[ws.ID] = true
 		}
 	}
 	return out
 }
 
-// ToggleFold folds the family of ws (the focused workspace when empty) in
-// the Agents panel, or unfolds it, and remembers the choice. It returns the
-// family's name and whether it is folded now.
-func (o *Observer) ToggleFold(ws domain.WorkspaceID) (string, bool, error) {
+// familyRoot is the root workspace of ws's family, or of the focused
+// workspace's when ws is empty.
+func (o *Observer) familyRoot(ws domain.WorkspaceID) (domain.Workspace, error) {
 	if ws == "" {
 		ws = o.focused
 	}
 	ws = o.tree.Root(ws)
 	i := slices.IndexFunc(o.session.Workspaces, func(w domain.Workspace) bool { return w.ID == ws })
 	if i < 0 {
-		return "", false, fmt.Errorf("%w: no workspace %q to fold", domain.ErrConfiguration, ws)
+		return domain.Workspace{}, fmt.Errorf("%w: no workspace %q", domain.ErrConfiguration, ws)
 	}
-	root := o.session.Workspaces[i]
+	return o.session.Workspaces[i], nil
+}
+
+// ToggleFold folds the family of ws (the focused workspace when empty) in
+// the Agents panel, or unfolds it, and remembers the choice. It returns the
+// family's name and whether it is folded now.
+func (o *Observer) ToggleFold(ws domain.WorkspaceID) (string, bool, error) {
+	root, err := o.familyRoot(ws)
+	if err != nil {
+		return "", false, err
+	}
 	o.stale = true
 	if o.opened[root.ID] {
 		// Open for a visit, it reads as unfolded: the key folds it now.
 		delete(o.opened, root.ID)
 		return root.Label, true, nil
 	}
-	folded := !o.folds[domain.FoldKey(root)]
+	folded := !o.folds[domain.FamilyKey(root)]
 	return root.Label, folded, o.setFold(root, folded)
 }
 
 // setFold folds or unfolds root's family and remembers it.
 func (o *Observer) setFold(root domain.Workspace, folded bool) error {
-	key := domain.FoldKey(root)
+	key := domain.FamilyKey(root)
 	if folded {
 		o.folds[key] = true
 	} else {
@@ -453,6 +480,69 @@ func (o *Observer) setFold(root domain.Workspace, folded bool) error {
 	}
 	if err := o.deps.Folds.SaveFolds(slices.Sorted(maps.Keys(o.folds))); err != nil {
 		return fmt.Errorf("fold not saved: %w", err)
+	}
+	return nil
+}
+
+// TogglePin pins the family of ws (the focused workspace when empty) on top
+// of the grouped orders, or unpins it, and remembers the choice. It returns
+// the family's name and whether it is pinned now.
+func (o *Observer) TogglePin(ws domain.WorkspaceID) (string, bool, error) {
+	root, err := o.familyRoot(ws)
+	if err != nil {
+		return "", false, err
+	}
+	arrangement, pinned := o.arrangement.TogglePin(domain.FamilyKey(root))
+	return root.Label, pinned, o.arrange(arrangement)
+}
+
+// FamilyMove is what MoveFamily did: whether the family passed a neighbour,
+// and whether it is pinned, so that it moved among the pinned and not in the
+// manual order.
+type FamilyMove struct {
+	Family        string
+	Moved, Pinned bool
+}
+
+// MoveFamily moves the family of ws (the focused workspace when empty) one
+// place up or down the user's own order and remembers it. The first move
+// starts from the order on screen, so it comes before a switch to
+// SortManual.
+func (o *Observer) MoveFamily(ws domain.WorkspaceID, up bool) (FamilyMove, error) {
+	root, err := o.familyRoot(ws)
+	if err != nil {
+		return FamilyMove{}, err
+	}
+	keys := map[domain.WorkspaceID]string{}
+	var open, shown []string
+	for _, w := range o.session.Workspaces {
+		if o.tree.Root(w.ID) == w.ID {
+			keys[w.ID] = domain.FamilyKey(w)
+			open = append(open, keys[w.ID])
+		}
+	}
+	for _, id := range o.view.Families(o.tree) {
+		if key := keys[id]; key != "" && !slices.Contains(shown, key) {
+			shown = append(shown, key)
+		}
+	}
+	key := domain.FamilyKey(root)
+	if !slices.Contains(shown, key) {
+		return FamilyMove{}, fmt.Errorf("%w: %s runs no agent, so the panel has no row to move", domain.ErrConfiguration, root.Label)
+	}
+	arrangement, moved := o.arrangement.Move(key, up, shown, open)
+	return FamilyMove{Family: root.Label, Moved: moved, Pinned: arrangement.IsPinned(key)}, o.arrange(arrangement)
+}
+
+// arrange puts an arrangement in force and remembers it.
+func (o *Observer) arrange(arrangement domain.Arrangement) error {
+	o.arrangement = arrangement
+	o.stale = true
+	if o.deps.Arrangement == nil {
+		return nil
+	}
+	if err := o.deps.Arrangement.SaveArrangement(arrangement); err != nil {
+		return fmt.Errorf("order not saved: %w", err)
 	}
 	return nil
 }

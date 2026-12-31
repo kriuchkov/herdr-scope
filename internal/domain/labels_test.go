@@ -92,6 +92,12 @@ func TestSortTransitions(t *testing.T) {
 	assert.Equal(t, SortOff, SortRecent.Apply(SortNative))
 	assert.Equal(t, SortActive, SortOff.Apply(SortNative), "coming back in always lands on active")
 
+	assert.Equal(t, SortManual, SortActive.Apply(SortManualToggle))
+	assert.Equal(t, SortActive, SortManual.Apply(SortManualToggle))
+	assert.Equal(t, SortActive, SortManual.Apply(SortFlip))
+	assert.Equal(t, SortRecent, SortManual.Apply(SortCycle))
+	assert.Equal(t, SortHere, SortManual.Apply(SortHereToggle))
+
 	mode, ok := ParseSortMode("grouped")
 	assert.True(t, ok)
 	assert.Equal(t, SortActive, mode)
@@ -99,6 +105,7 @@ func TestSortTransitions(t *testing.T) {
 	assert.False(t, ok)
 
 	assert.True(t, SortActive.Grouped(false))
+	assert.True(t, SortManual.Grouped(false))
 	assert.False(t, SortRecent.Grouped(true))
 	assert.True(t, SortOff.Grouped(true))
 	assert.False(t, SortOff.Grouped(false))

@@ -29,6 +29,7 @@ prompts or stops an agent.
   held until you look, and idle rows that fade with age.
 - **Grouped by project**: worktrees and nested folders hang under their repository, the
   busiest group comes first, and workspaces with one agent follow without blank rows.
+- **Your own order**: pin a project on top, or move projects by hand and they stay put.
 - **Vendor marks**: 27 agents, each with its own mark and colour, from the icon font or plain
   Unicode.
 - **Jump**: `prefix+u` goes to the next agent waiting on you.
@@ -85,6 +86,8 @@ same):
 | `prefix+a` | `view-flip` | order: active ↔ recent |
 | `prefix+f` | `view-here` | only this workspace ↔ all |
 | `prefix+m` | `fold` | fold ↔ unfold this folder; agents waiting on you, or alone in it, stay visible |
+| `prefix+t` | `pin` | pin this project on top (`★`) ↔ unpin |
+| `prefix+↑` `prefix+↓` | `move-up` `move-down` | move this project; the panel switches to your own order (`manual`) |
 | `prefix+,` | `settings` | the settings popup (`prefix+comma` in `config.toml`) |
 
 ## Configuration
@@ -95,7 +98,7 @@ applied at once. The most used options:
 | Option | Default | Values |
 | --- | --- | --- |
 | `layout` | `classic` | `classic` (`§ · ✓ title`) or `compact` (`§ ✓ title`, denser) |
-| `order` | `active` | `active` by activity, `recent`, `here` (this workspace), `off` (Herdr's) |
+| `order` | `active` | `active` by activity, `recent`, `here` (this workspace), `manual` (yours), `off` (Herdr's) |
 | `variant` | `auto` | `font` icons, `text` (plain Unicode), `none`; `auto` picks what the terminal can draw |
 | `show_age` | `waiting` | `? 4m`, `✓ 12m` on rows waiting on you; `all` or `off` |
 | `done_hold` | `until_seen` | keep the `✓` until you look, or for a duration (`"30s"`) |

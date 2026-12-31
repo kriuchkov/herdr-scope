@@ -595,10 +595,50 @@ func TestFoldFamilyNamesTheFocusedWorkspace(t *testing.T) {
 	control.reply = ports.ControlReply{OK: true, Family: "acme", Mode: "recent"}
 	note, err = fold.Execute(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, "fold: acme unfolded (the Agents panel folds in the active and here orders)", note)
+	assert.Equal(t, "fold: acme unfolded (the Agents panel folds in the active, here and manual orders)", note)
 
 	_, err = FoldFamily{Control: &fakeControl{err: errors.New("refused")}}.Execute(context.Background())
 	require.ErrorIs(t, err, ErrNotRunning)
 	_, err = FoldFamily{Control: &fakeControl{reply: ports.ControlReply{Error: "no workspace"}}}.Execute(context.Background())
 	require.ErrorIs(t, err, domain.ErrConfiguration)
+}
+
+func TestPinFamilySaysWhatItDid(t *testing.T) {
+	control := &fakeControl{reply: ports.ControlReply{OK: true, Family: "acme", Pinned: true, Mode: "manual"}}
+	pin := PinFamily{Control: control, Focus: &fakeFocus{workspace: "w7"}}
+	note, err := pin.Execute(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "pin: acme pinned", note)
+	assert.Equal(t, ports.ControlRequest{Cmd: ports.ControlPin, Workspace: "w7"}, control.requests[0])
+
+	control.reply = ports.ControlReply{OK: true, Family: "acme", Mode: "off"}
+	note, err = pin.Execute(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, "pin: acme unpinned (pins stand on top in the active, here and manual orders)", note)
+
+	_, err = PinFamily{Control: &fakeControl{reply: ports.ControlReply{Error: "no such command"}}}.Execute(t.Context())
+	require.ErrorIs(t, err, domain.ErrConfiguration, "a daemon too old to pin")
+}
+
+func TestMoveFamilySaysWhatItDid(t *testing.T) {
+	control := &fakeControl{}
+	move := MoveFamily{Control: control, Focus: &fakeFocus{workspace: "w7"}}
+	tests := []struct {
+		up    bool
+		reply ports.ControlReply
+		want  string
+	}{
+		{true, ports.ControlReply{Moved: true}, "move: acme moved up"},
+		{false, ports.ControlReply{Moved: true}, "move: acme moved down"},
+		{true, ports.ControlReply{}, "move: acme is already first"},
+		{false, ports.ControlReply{Pinned: true}, "move: acme is already last among the pinned"},
+	}
+	for i, tt := range tests {
+		control.reply = tt.reply
+		control.reply.OK, control.reply.Family, control.reply.Mode = true, "acme", string(domain.SortManual)
+		note, err := move.Execute(t.Context(), tt.up)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, note)
+		assert.Equal(t, ports.ControlRequest{Cmd: ports.ControlMove, Workspace: "w7", Up: tt.up}, control.requests[i])
+	}
 }

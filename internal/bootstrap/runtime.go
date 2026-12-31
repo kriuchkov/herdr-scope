@@ -205,7 +205,7 @@ func (l *lazyWriter) get() *sidebar.Writer {
 func (r *Runtime) observerDeps(logger ports.Logger) application.ObserverDeps {
 	return application.ObserverDeps{
 		Agents: r.Observer, Session: r.Observer, Activity: r.Activity, Repositories: git.Resolver{},
-		State: r.State, Sidebar: r.Writer, Host: r.Managed, Mover: r.Client, Folds: r.State,
+		State: r.State, Sidebar: r.Writer, Host: r.Managed, Mover: r.Client, Folds: r.State, Arrangement: r.State,
 		Clock: clock{}, Logger: logger,
 	}
 }

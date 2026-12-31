@@ -227,3 +227,16 @@ func TestWriteAtomicKeepsTheModeOfAFileThatExists(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 }
+
+func TestArrangement(t *testing.T) {
+	repo := NewRepository(t.TempDir(), &recordingLogger{}, fixedNow)
+	got, err := repo.LoadArrangement()
+	require.NoError(t, err)
+	assert.Equal(t, domain.Arrangement{}, got, "no files: nothing pinned or ordered")
+
+	want := domain.Arrangement{Pinned: []string{"/p/my notes"}, Manual: []string{"/p/acme", "/p/my notes", "w3"}}
+	require.NoError(t, repo.SaveArrangement(want))
+	got, err = repo.LoadArrangement()
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}

@@ -92,6 +92,19 @@ func NewRootCommand(ctx context.Context, build Build, stdout, stderr io.Writer) 
 				return nil
 			},
 		},
+		&cobra.Command{
+			Use: "pin", Short: "Pin the focused workspace's project on top of the Agents panel, or unpin it (prefix+t)",
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				scope := runtime()
+				note, err := application.PinFamily{Control: scope.Control, Focus: scope.Client}.Execute(cmd.Context())
+				if err != nil {
+					return err //nolint:wrapcheck // the use case says what failed
+				}
+				scope.note(note)
+				return nil
+			},
+		},
+		moveCommand(runtime),
 		settingsCommand(runtime),
 		configureCommand(runtime),
 		&cobra.Command{
@@ -215,8 +228,30 @@ func configCommand(runtime func() *Runtime) *cobra.Command {
 	return cmd
 }
 
+func moveCommand(runtime func() *Runtime) *cobra.Command {
+	var up, down bool
+	cmd := &cobra.Command{
+		Use: "move", Short: "Move the focused workspace's project in the Agents panel, in your own order (prefix+up, prefix+down)",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			scope := runtime()
+			note, err := application.MoveFamily{Control: scope.Control, Focus: scope.Client}.Execute(cmd.Context(), up)
+			if err != nil {
+				return err //nolint:wrapcheck // the use case says what failed
+			}
+			scope.note(note)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&up, "up", false, "one place up")
+	cmd.Flags().BoolVar(&down, "down", false, "one place down")
+	ways := []string{"up", "down"}
+	cmd.MarkFlagsOneRequired(ways...)
+	cmd.MarkFlagsMutuallyExclusive(ways...)
+	return cmd
+}
+
 func viewCommand(runtime func() *Runtime) *cobra.Command {
-	var flip, cycle, native, here, active, recent, off, reapply bool
+	var flip, cycle, native, here, manual, active, recent, off, reapply bool
 	cmd := &cobra.Command{
 		Use: "view", Short: "Switch the Agents panel order (prefix+a runs --flip)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -228,6 +263,8 @@ func viewCommand(runtime func() *Runtime) *cobra.Command {
 				op = domain.SortNative
 			case here:
 				op = domain.SortHereToggle
+			case manual:
+				op = domain.SortManualToggle
 			case active:
 				op, set = "", domain.SortActive
 			case recent:
@@ -260,6 +297,7 @@ func viewCommand(runtime func() *Runtime) *cobra.Command {
 	cmd.Flags().BoolVar(&cycle, "cycle", false, "off -> active -> recent -> off (the default)")
 	cmd.Flags().BoolVar(&native, "native", false, "Herdr's panel <-> Scope's")
 	cmd.Flags().BoolVar(&here, "here", false, "only the focused workspace and its family <-> active (prefix+f)")
+	cmd.Flags().BoolVar(&manual, "manual", false, "your own order <-> active")
 	cmd.Flags().BoolVar(&active, "active", false, "grouped, busiest first")
 	cmd.Flags().BoolVar(&recent, "recent", false, "flat, by activity")
 	cmd.Flags().BoolVar(&off, "off", false, "Herdr's own order")
@@ -277,6 +315,8 @@ func describeMode(mode domain.SortMode) string {
 		return "agent view: back to panel order"
 	case domain.SortHere:
 		return "agent view: here (the focused workspace and its family)"
+	case domain.SortManual:
+		return "agent view: manual (your own order)"
 	}
 	return "agent view: " + string(mode)
 }
@@ -428,6 +468,9 @@ func keybindings(pluginID string) string {
 		{"prefix+u", "jump", "Agents: next one waiting on you"},
 		{"prefix+f", "view-here", "Agents: only this workspace <-> all"},
 		{"prefix+m", "fold", "Agents: fold <-> unfold this folder"},
+		{"prefix+t", "pin", "Agents: pin this project on top <-> unpin"},
+		{"prefix+up", "move-up", "Agents: move this project up"},
+		{"prefix+down", "move-down", "Agents: move this project down"},
 		{"prefix+comma", "settings", "herdr-scope settings"},
 	} {
 		lines = append(lines, "",

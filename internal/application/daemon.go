@@ -338,8 +338,36 @@ func (d *Daemon) handleCommand(ctx context.Context, request ports.ControlRequest
 			reply.Error = err.Error()
 		}
 		return reply, false
+	case ports.ControlPin:
+		family, pinned, err := d.deps.Observer.TogglePin(request.Workspace)
+		reply := ports.ControlReply{OK: err == nil, Family: family, Pinned: pinned, Mode: string(d.deps.Observer.Mode())}
+		if err != nil {
+			d.deps.Logger.Warn("pin failed", "error", err)
+			reply.Error = err.Error()
+		}
+		return reply, false
+	case ports.ControlMove:
+		return d.moveFamily(ctx, request), false
 	}
 	return ports.ControlReply{OK: false, Error: "unknown_command"}, false
+}
+
+// moveFamily moves a family in the user's order. Outside the pinned ones that
+// is the manual order, which the move switches the panel to.
+func (d *Daemon) moveFamily(ctx context.Context, request ports.ControlRequest) ports.ControlReply {
+	obs := d.deps.Observer
+	move, err := obs.MoveFamily(request.Workspace, request.Up)
+	if err != nil {
+		d.deps.Logger.Warn("move failed", "error", err)
+		return ports.ControlReply{Family: move.Family, Mode: string(obs.Mode()), Error: err.Error()}
+	}
+	reply := ports.ControlReply{OK: true, Mode: string(obs.Mode())}
+	if !move.Pinned && obs.Mode() != domain.SortManual {
+		reply = d.switchView(ctx, ports.ControlRequest{Cmd: ports.ControlView, Set: domain.SortManual})
+		reply.OK = reply.Applied
+	}
+	reply.Family, reply.Moved, reply.Pinned = move.Family, move.Moved, move.Pinned
+	return reply
 }
 
 // switchView is ToggleSortMode inside the daemon.
@@ -347,7 +375,7 @@ func (d *Daemon) switchView(ctx context.Context, request ports.ControlRequest) p
 	obs := d.deps.Observer
 	toggle := SortModeToggle{
 		Sidebar: d.deps.Sidebar, Store: d.deps.SortModes, Managed: d.deps.Managed, Reloader: d.deps.Reloader,
-		Family: obs.HereFamily,
+		Family: obs.HereFamily, Back: obs.HereFrom(),
 	}
 	if request.Reapply {
 		// Re-installing the order in force chooses nothing.

@@ -110,6 +110,30 @@ description = "Fold the focused workspace's folder (its nested folders and workt
 command = ["bin/herdr-scope", "fold"]
 
 [[actions]]
+id = "pin"
+title = "Agents: pin <-> unpin this project"
+description = "Keep the focused workspace's project on top of the Agents panel whatever the others do, or let it go. In recent and off the pins rest."
+command = ["bin/herdr-scope", "pin"]
+
+[[actions]]
+id = "move-up"
+title = "Agents: move this project up"
+description = "Move the focused workspace's project one place up and switch the panel to your own order. A pinned project moves among the pinned."
+command = ["bin/herdr-scope", "move", "--up"]
+
+[[actions]]
+id = "move-down"
+title = "Agents: move this project down"
+description = "Move the focused workspace's project one place down and switch the panel to your own order. A pinned project moves among the pinned."
+command = ["bin/herdr-scope", "move", "--down"]
+
+[[actions]]
+id = "view-manual"
+title = "Agents: your own order <-> by activity"
+description = "Switch the Agents panel to the order you moved the projects into, or back to the busiest first."
+command = ["bin/herdr-scope", "view", "--manual"]
+
+[[actions]]
 id = "jump"
 title = "Agents: next one waiting on you"
 description = "Focus the next agent that waits on you — a question first, then a finished turn you have not seen — round the list."

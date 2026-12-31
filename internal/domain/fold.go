@@ -22,21 +22,13 @@ type Fold struct {
 	// Open is true while the family is open for a visit: every row shows,
 	// and the line says it folds again once the focus leaves.
 	Open bool
-}
-
-// FoldKey names a family in the fold store: its root's folder, which outlives
-// a server restart that renumbers workspaces, or the id when the folder is
-// unknown.
-func FoldKey(ws Workspace) string {
-	if dir := folderOf(ws); dir != "" {
-		return dir
-	}
-	return string(ws.ID)
+	// Pinned is true when the family is pinned on top.
+	Pinned bool
 }
 
 // Folds reports whether folded families leave the Agents panel in this
 // order: only Scope's grouped orders install the filter that hides them.
-func (m SortMode) Folds() bool { return m == SortActive || m == SortHere }
+func (m SortMode) Folds() bool { return m == SortActive || m == SortHere || m == SortManual }
 
 // FollowVisits is the folded roots open for a visit (SidebarInput.Opened)
 // once the focus is where agents and focused say. A click on a fold line
@@ -93,12 +85,18 @@ type folding struct {
 // its own at the head of the family, carried by the first agent it hides, so
 // that going to the line means going to a hidden agent; a fold that hides
 // nothing hangs its line on the family's first row.
-func fold(ordered []orderEntry, in SidebarInput, tree WorktreeTree, displays map[PaneID]DisplayState) folding {
+func fold(
+	ordered []orderEntry,
+	in SidebarInput,
+	tree WorktreeTree,
+	displays map[PaneID]DisplayState,
+	pinned map[WorkspaceID]bool,
+) folding {
 	if len(in.Folded) == 0 || !in.Mode.Folds() {
 		return folding{shown: ordered}
 	}
 	f := foldPass{
-		in: in, tree: tree, displays: displays, size: map[WorkspaceID]int{},
+		in: in, tree: tree, displays: displays, pinned: pinned, size: map[WorkspaceID]int{},
 		folds: map[WorkspaceID]*Fold{}, first: map[WorkspaceID]Agent{}, carrier: map[WorkspaceID]orderEntry{},
 	}
 	for _, e := range ordered {
@@ -113,6 +111,7 @@ type foldPass struct {
 	in       SidebarInput
 	tree     WorktreeTree
 	displays map[PaneID]DisplayState
+	pinned   map[WorkspaceID]bool
 	// size counts each family's agents.
 	size  map[WorkspaceID]int
 	folds map[WorkspaceID]*Fold
@@ -137,7 +136,7 @@ func (f *foldPass) survey(ordered []orderEntry) {
 		}
 		fd, seen := f.folds[root]
 		if !seen {
-			fd = &Fold{Root: root, Label: labelOf(labels, root), Open: f.in.Opened[root]}
+			fd = &Fold{Root: root, Label: labelOf(labels, root), Open: f.in.Opened[root], Pinned: f.pinned[root]}
 			f.folds[root], f.first[root] = fd, e.agent
 		}
 		if f.keeps(e) {

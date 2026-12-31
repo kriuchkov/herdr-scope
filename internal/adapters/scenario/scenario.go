@@ -35,8 +35,11 @@ type Scenario struct {
 	Config string `json:"config"`
 	// Layout, when set, overrides the config's layout.
 	Layout ports.Layout `json:"layout,omitempty"`
-	// Mode is the panel order: active, recent or off.
+	// Mode is the panel order: active, recent, manual or off.
 	Mode string `json:"mode"`
+	// Pinned and Order are the user's own arrangement, by folder.
+	Pinned []string `json:"pinned,omitempty"`
+	Order  []string `json:"order,omitempty"`
 	// HostGrouped is Herdr's own panel order when Mode is off.
 	HostGrouped *bool             `json:"host_grouped,omitempty"`
 	Workspaces  []json.RawMessage `json:"workspaces"`
@@ -212,6 +215,7 @@ func (r *replay) step(index int, step Step) error {
 	r.result.View = domain.BuildSidebar(domain.SidebarInput{
 		At: r.now, Mode: r.mode, HostGrouped: r.hostGrouped, Policy: r.settings.Policy,
 		Workspaces: session.Workspaces, Tabs: session.Tabs, Home: session.Home, Agents: observed,
+		Arrangement: domain.Arrangement{Pinned: r.s.Pinned, Manual: r.s.Order},
 	})
 	_, err = r.writer.Apply(context.Background(), r.result.View)
 	return err //nolint:wrapcheck // the caller names the step

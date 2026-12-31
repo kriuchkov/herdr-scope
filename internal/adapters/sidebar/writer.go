@@ -343,15 +343,18 @@ func (w *Writer) sweep(ctx context.Context, live map[domain.PaneID]domain.AgentI
 	return errors.Join(errs...)
 }
 
-// SetOrder installs the panel order: active sorts by workspace, then split,
-// then pane; recent by pane alone; here is active kept to the focused
-// workspace and its family; off hands the panel back to Herdr. The grouped
+// SetOrder installs the panel order: active and manual sort by workspace, then
+// split, then pane — the workspace key says which of the two it is; recent
+// by pane alone; here is active kept to the focused workspace and its family;
+// off hands the panel back to Herdr. The grouped
 // orders leave out the rows a fold hides.
 func (w *Writer) SetOrder(ctx context.Context, mode domain.SortMode, family []domain.WorkspaceID) error {
 	active := []string{tokenWsKey, tokenTabKey, tokenSortKey}
 	switch mode {
 	case domain.SortActive:
 		return w.host.SetAgentView(ctx, "active", active, tokenFolded, false, nil)
+	case domain.SortManual:
+		return w.host.SetAgentView(ctx, "manual", active, tokenFolded, false, nil)
 	case domain.SortHere:
 		return w.host.SetAgentView(ctx, "here", active, tokenFolded, true, family)
 	case domain.SortRecent:

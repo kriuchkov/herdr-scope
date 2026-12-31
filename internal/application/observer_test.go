@@ -601,3 +601,100 @@ func TestAnsweredQuestionStaysAnsweredOnACachedFrame(t *testing.T) {
 	frame(t, f)
 	assert.Equal(t, domain.DisplayIdle, f.sidebar.display("w1:p1"))
 }
+
+// arrangementFixture is three projects in Herdr's order acme, notes, tools,
+// the last one busiest, and a fourth with no agent.
+func arrangementFixture(store ports.ArrangementStore) *fixture {
+	var agents []domain.Agent
+	workspaces := []domain.Workspace{
+		{ID: "w1", Label: "acme", Root: "/home/user/acme"},
+		{ID: "w2", Label: "notes", Root: "/home/user/notes"},
+		{ID: "w3", Label: "tools", Root: "/home/user/tools"},
+		{ID: "w4", Label: "empty", Root: "/home/user/empty"},
+	}
+	for i, ws := range workspaces[:3] {
+		agent := agentAt(domain.AgentID("a"+string(ws.ID)), domain.PaneID(ws.ID+":p1"), domain.StatusIdle)
+		agent.Workspace, agent.Tab = ws.ID, domain.TabID(ws.ID+":t1")
+		if i == 2 {
+			agent.Status = domain.StatusWorking
+		}
+		agents = append(agents, agent)
+	}
+	f := newFixture(agents...)
+	f.herdr.session.Workspaces = workspaces
+	f.herdr.session.FocusedWorkspace = "w2"
+	f.restart(store)
+	return f
+}
+
+// restart puts a new observer over the same Herdr and store.
+func (f *fixture) restart(store ports.ArrangementStore) {
+	f.observer = NewObserver(ObserverDeps{
+		Agents: f.herdr, Session: f.herdr, Activity: f.activity, State: f.state, Arrangement: store,
+		Sidebar: f.sidebar, Host: fakeHost{grouped: true}, Clock: f.clock, Logger: nopLogger{},
+	}, ports.DefaultSettings(), domain.SortActive, nil)
+}
+
+func (f *fixture) labels(t *testing.T) []string {
+	t.Helper()
+	f.clock.advance(time.Second)
+	frame(t, f)
+	var out []string
+	for _, g := range f.sidebar.last().Groups {
+		out = append(out, g.Label)
+	}
+	return out
+}
+
+func TestAPinHoldsAndIsRemembered(t *testing.T) {
+	store := &fakeArrangement{}
+	f := arrangementFixture(store)
+	require.Equal(t, "tools", f.labels(t)[0], "the busiest first")
+
+	family, pinned, err := f.observer.TogglePin("")
+	require.NoError(t, err)
+	assert.Equal(t, "notes", family, "no workspace given: the focused one")
+	assert.True(t, pinned)
+	assert.Equal(t, []string{"notes", "tools"}, f.labels(t)[:2])
+	assert.Equal(t, []string{"/home/user/notes"}, store.saved.Pinned, "by folder, which outlives a renumbering")
+
+	f.restart(store)
+	assert.Equal(t, "notes", f.labels(t)[0], "a restarted daemon keeps the pin")
+
+	_, pinned, err = f.observer.TogglePin("w2")
+	require.NoError(t, err)
+	assert.False(t, pinned)
+	assert.Equal(t, "tools", f.labels(t)[0])
+	_, _, err = f.observer.TogglePin("w9")
+	require.ErrorIs(t, err, domain.ErrConfiguration)
+}
+
+func TestMovesBuildTheManualOrder(t *testing.T) {
+	store := &fakeArrangement{saved: domain.Arrangement{Pinned: []string{"/home/user/acme"}}}
+	f := arrangementFixture(store)
+	require.Equal(t, []string{"acme", "tools", "notes"}, f.labels(t))
+
+	move, err := f.observer.MoveFamily("w2", true)
+	require.NoError(t, err)
+	assert.Equal(t, FamilyMove{Family: "notes", Moved: true}, move)
+	f.observer.SetMode(domain.SortManual)
+	assert.Equal(t, []string{"acme", "notes", "tools"}, f.labels(t), "from the order on screen, past the busy one")
+	assert.Equal(t, []string{"/home/user/acme", "/home/user/notes", "/home/user/tools", "/home/user/empty"}, store.saved.Manual)
+
+	// Two moves before a frame: the second goes on from the first.
+	_, err = f.observer.MoveFamily("w2", false)
+	require.NoError(t, err)
+	move, err = f.observer.MoveFamily("w2", false)
+	require.NoError(t, err)
+	assert.False(t, move.Moved, "last already: nothing under it but a workspace with no agent")
+	assert.Equal(t, []string{"acme", "tools", "notes"}, f.labels(t))
+
+	move, err = f.observer.MoveFamily("w1", false)
+	require.NoError(t, err)
+	assert.Equal(t, FamilyMove{Family: "acme", Pinned: true}, move, "alone among the pinned")
+
+	_, err = f.observer.MoveFamily("w4", true)
+	require.ErrorIs(t, err, domain.ErrConfiguration, "no row to move")
+	_, err = f.observer.MoveFamily("w9", true)
+	require.ErrorIs(t, err, domain.ErrConfiguration)
+}

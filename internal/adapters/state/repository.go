@@ -26,10 +26,12 @@ const (
 	StateFile    = "state.json"
 	SortModeFile = "view-mode"
 	FoldsFile    = "folds"
+	PinsFile     = "pins"
+	OrderFile    = "manual-order"
 )
 
-// Repository implements ports.StateRepository, ports.SortModeStore and
-// ports.FoldStore.
+// Repository implements ports.StateRepository, ports.SortModeStore,
+// ports.FoldStore and ports.ArrangementStore.
 type Repository struct {
 	dir    string
 	logger ports.Logger
@@ -213,10 +215,29 @@ func (r *Repository) SaveSortMode(mode domain.SortMode) error {
 	return nil
 }
 
-// LoadFolds reads the folded families' keys, one a line. A missing file means
-// nothing is folded.
-func (r *Repository) LoadFolds() ([]string, error) {
-	raw, err := os.ReadFile(filepath.Join(r.dir, FoldsFile))
+// LoadFolds reads the folded families' keys. A missing file means nothing is
+// folded.
+func (r *Repository) LoadFolds() ([]string, error) { return r.loadKeys(FoldsFile) }
+
+// SaveFolds persists the folded families' keys.
+func (r *Repository) SaveFolds(keys []string) error { return r.saveKeys(FoldsFile, keys) }
+
+// LoadArrangement reads the pinned families and the manual order. A missing
+// file means the user chose none.
+func (r *Repository) LoadArrangement() (domain.Arrangement, error) {
+	pinned, pinnedErr := r.loadKeys(PinsFile)
+	manual, manualErr := r.loadKeys(OrderFile)
+	return domain.Arrangement{Pinned: pinned, Manual: manual}, errors.Join(pinnedErr, manualErr)
+}
+
+// SaveArrangement persists the pinned families and the manual order.
+func (r *Repository) SaveArrangement(arrangement domain.Arrangement) error {
+	return errors.Join(r.saveKeys(PinsFile, arrangement.Pinned), r.saveKeys(OrderFile, arrangement.Manual))
+}
+
+// loadKeys reads a file of family keys, one a line.
+func (r *Repository) loadKeys(name string) ([]string, error) {
+	raw, err := os.ReadFile(filepath.Join(r.dir, name))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -232,13 +253,12 @@ func (r *Repository) LoadFolds() ([]string, error) {
 	return keys, nil
 }
 
-// SaveFolds persists the folded families' keys.
-func (r *Repository) SaveFolds(keys []string) error {
+func (r *Repository) saveKeys(name string, keys []string) error {
 	text := ""
 	if len(keys) > 0 {
 		text = strings.Join(keys, "\n") + "\n"
 	}
-	if err := WriteAtomic(filepath.Join(r.dir, FoldsFile), []byte(text), 0o600); err != nil {
+	if err := WriteAtomic(filepath.Join(r.dir, name), []byte(text), 0o600); err != nil {
 		return fmt.Errorf("%w: %w", domain.ErrPersistence, err)
 	}
 	return nil

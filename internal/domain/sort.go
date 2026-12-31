@@ -3,8 +3,9 @@ package domain
 // SortMode is the Agents panel order.
 type SortMode string
 
-// Sort modes. Both of Scope's orders rank by activity and nothing else: a
-// question left hanging on purpose sinks with time like everything else.
+// Sort modes. Active and recent rank by activity and nothing else: a question
+// left hanging on purpose sinks with time like everything else. The grouped
+// ones — active, here and manual — keep the pinned families on top.
 const (
 	// SortActive keeps the workspace groups and ranks by activity at both
 	// levels: the busiest project first, stale rows last.
@@ -16,6 +17,9 @@ const (
 	// SortHere is the active order narrowed to the focused workspace and its
 	// family: the folders nested in it, its worktrees.
 	SortHere SortMode = "here"
+	// SortManual keeps the workspace groups where the user put them
+	// (Arrangement); inside a family the order is still active's.
+	SortManual SortMode = "manual"
 )
 
 // DefaultSortMode is the order nobody has chosen yet. Sorting by activity is
@@ -33,6 +37,8 @@ func ParseSortMode(raw string) (SortMode, bool) {
 		return SortOff, true
 	case string(SortHere):
 		return SortHere, true
+	case string(SortManual):
+		return SortManual, true
 	default:
 		return "", false
 	}
@@ -54,6 +60,8 @@ const (
 	// SortHereToggle narrows the panel to the focused workspace and back to
 	// active.
 	SortHereToggle SortOp = "here"
+	// SortManualToggle switches to the user's own order and back to active.
+	SortManualToggle SortOp = "manual"
 )
 
 // Apply returns the mode a transition lands on.
@@ -68,7 +76,7 @@ func (m SortMode) Apply(op SortOp) SortMode {
 		switch m {
 		case SortOff:
 			return SortActive
-		case SortActive, SortHere:
+		case SortActive, SortHere, SortManual:
 			return SortRecent
 		case SortRecent:
 			return SortOff
@@ -84,16 +92,21 @@ func (m SortMode) Apply(op SortOp) SortMode {
 			return SortActive
 		}
 		return SortHere
+	case SortManualToggle:
+		if m == SortManual {
+			return SortActive
+		}
+		return SortManual
 	}
 	return m
 }
 
 // Grouped reports whether rows sit under workspace headers. Scope's active
-// order groups; recent never does; off groups only when Herdr's own panel is
+// and manual orders group; recent never does; off groups only when Herdr's own panel is
 // in its grouped ("spaces") order.
 func (m SortMode) Grouped(hostGrouped bool) bool {
 	switch m {
-	case SortActive, SortHere:
+	case SortActive, SortHere, SortManual:
 		return true
 	case SortRecent:
 		return false

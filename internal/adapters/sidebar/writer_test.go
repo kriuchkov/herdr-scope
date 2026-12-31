@@ -314,7 +314,9 @@ func TestWriterOrders(t *testing.T) {
 	require.NoError(t, w.SetOrder(context.Background(), domain.SortActive, nil))
 	require.NoError(t, w.SetOrder(context.Background(), domain.SortRecent, nil))
 	require.NoError(t, w.SetOrder(context.Background(), domain.SortOff, nil))
-	assert.Equal(t, []string{"active:ws_key", "recent:sort_key"}, host.views)
+	require.NoError(t, w.SetOrder(context.Background(), domain.SortManual, nil))
+	assert.Equal(t, []string{"active:ws_key", "recent:sort_key", "manual:ws_key"}, host.views)
+	assert.Equal(t, "folded", host.scopes[2].hide, "folds hold in the manual order too")
 	assert.Equal(t, 1, host.cleared)
 }
 

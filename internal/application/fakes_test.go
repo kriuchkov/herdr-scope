@@ -222,6 +222,15 @@ func (s *fakeFolds) SaveFolds(keys []string) error {
 	return nil
 }
 
+type fakeArrangement struct{ saved domain.Arrangement }
+
+func (s *fakeArrangement) LoadArrangement() (domain.Arrangement, error) { return s.saved, nil }
+
+func (s *fakeArrangement) SaveArrangement(arrangement domain.Arrangement) error {
+	s.saved = arrangement
+	return nil
+}
+
 type nopLogger struct{}
 
 func (nopLogger) Debug(string, ...any) {}

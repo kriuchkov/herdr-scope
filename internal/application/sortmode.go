@@ -21,6 +21,9 @@ type SortModeToggle struct {
 	// Family is the focused workspace's family for the here view; nil
 	// leaves it to Herdr's focus alone (no daemon to know the family).
 	Family func() []domain.WorkspaceID
+	// Back is the order the here view was entered from and returns to; empty
+	// leaves it to the transition.
+	Back domain.SortMode
 }
 
 // Switch lands on set when given, otherwise on current.Apply(op), applies it
@@ -37,6 +40,9 @@ func (t SortModeToggle) Switch(
 		next = set
 	case op != "":
 		next = current.Apply(op)
+		if op == domain.SortHereToggle && current == domain.SortHere && t.Back != "" {
+			next = t.Back
+		}
 	}
 	// Only the native toggle owns both layers. Rows go first: the reload it
 	// triggers is the one event that could drop a socket-installed override,

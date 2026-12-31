@@ -64,6 +64,10 @@ session.
   column (seen); the header already parts them. Putting the name on the agent's line instead
   read badly (seen): Herdr cuts every cell on its own and puts ` · ` between them. A group of
   several agents, a family included, keeps its blank rows.
+- **A move switches the panel to `manual`; a pin does not.** A project moved in an order that
+  ranks by activity would jump back on the next turn. A pin holds in any grouped order.
+- **The pin's `★` follows the name.** In front it would push the names out of line. It is plain
+  Unicode, so it needs no font.
 - **An unknown agent kind wears `❖`.** The row keeps its shape and nobody mistakes it for
   another vendor.
 

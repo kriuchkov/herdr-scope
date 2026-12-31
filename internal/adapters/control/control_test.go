@@ -204,3 +204,18 @@ func TestServeEndsWithItsContext(t *testing.T) {
 	}, 2*time.Second, 20*time.Millisecond)
 	assert.Equal(t, filepath.Join("/run", "control.sock"), Endpoint("/run", "-x"))
 }
+
+func TestAMoveTravels(t *testing.T) {
+	at := endpoint(t)
+	want := ports.ControlReply{OK: true, Family: "app", Pinned: true, Moved: true}
+	var got ports.ControlRequest
+	serve(t, at, func(_ context.Context, r ports.ControlRequest) ports.ControlReply {
+		got = r
+		return want
+	})
+	request := ports.ControlRequest{Cmd: ports.ControlMove, Workspace: "w1", Up: true}
+	reply, err := Client{Endpoint: at}.Request(t.Context(), request)
+	require.NoError(t, err)
+	assert.Equal(t, want, reply)
+	assert.Equal(t, request, got)
+}

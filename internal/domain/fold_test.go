@@ -137,10 +137,10 @@ func TestFoldedRowsKeepTheirActivityOrder(t *testing.T) {
 		WorkspaceOrder([]WorkspaceID{"acme", "search", "billing", "notes"}, v, tree))
 }
 
-func TestFoldKeyIsTheRootsFolder(t *testing.T) {
-	assert.Equal(t, "/p/acme", FoldKey(Workspace{ID: "w1", Root: "/p/acme/"}))
-	assert.Equal(t, "/src/app", FoldKey(Workspace{ID: "w1", Root: "/src/app/cmd", Repository: repo("app", false, "/src/app")}))
-	assert.Equal(t, "w1", FoldKey(Workspace{ID: "w1"}), "no folder: the id")
+func TestFamilyKeyIsTheRootsFolder(t *testing.T) {
+	assert.Equal(t, "/p/acme", FamilyKey(Workspace{ID: "w1", Root: "/p/acme/"}))
+	assert.Equal(t, "/src/app", FamilyKey(Workspace{ID: "w1", Root: "/src/app/cmd", Repository: repo("app", false, "/src/app")}))
+	assert.Equal(t, "w1", FamilyKey(Workspace{ID: "w1"}), "no folder: the id")
 }
 
 func TestAVisitOpensFromTheLineAndEndsWhenTheFocusLeaves(t *testing.T) {

@@ -24,6 +24,11 @@ const (
 	ControlWaiting ControlCommand = "waiting"
 	// ControlFold folds or unfolds a workspace's family in the Agents panel.
 	ControlFold ControlCommand = "fold"
+	// ControlPin pins a workspace's family on top of the Agents panel, or
+	// unpins it.
+	ControlPin ControlCommand = "pin"
+	// ControlMove moves a workspace's family one place in the user's order.
+	ControlMove ControlCommand = "move"
 )
 
 // ControlRequest is one request to the daemon.
@@ -34,12 +39,14 @@ type ControlRequest struct {
 	Set domain.SortMode
 	// Purge makes a stop clear every token, not only the marks.
 	Purge bool
-	// Workspace is the one a fold is for: the focused one, as the caller saw
-	// it; empty leaves it to the focus the daemon tracks.
+	// Workspace is the one a fold, pin or move is for: the focused one, as the
+	// caller saw it; empty leaves it to the focus the daemon tracks.
 	Workspace domain.WorkspaceID
 	// Reapply marks a view request that re-installs the order in force — the
 	// startup hook's — so it is applied and not recorded as a choice.
 	Reapply bool
+	// Up is which way ControlMove goes: up the panel, or down.
+	Up bool
 }
 
 // ControlReply is the daemon's answer.
@@ -52,10 +59,13 @@ type ControlReply struct {
 	Stopped bool
 	// Panes answers ControlWaiting.
 	Panes []domain.PaneID
-	// Family and Folded answer ControlFold: the family's name and whether it
-	// is folded now.
+	// Family is the family ControlFold, ControlPin and ControlMove were about;
+	// Folded and Pinned say what it is now, Moved whether a move found a
+	// neighbour to pass.
 	Family string
 	Folded bool
+	Pinned bool
+	Moved  bool
 }
 
 // DaemonStatus is what `herdr-scope status` shows. The control adapter owns
