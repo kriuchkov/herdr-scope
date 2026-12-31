@@ -1,0 +1,19 @@
+# the user's own order: notes is pinned on top, proj and tools stand where they were moved, a project the order does not know comes last; who works changes nothing
+Agents
+ notes ★
+   § weekly summary
+ proj
+   § plan the release
+   └─ api
+     Λ add pagination
+ tools
+   § ⣷ rename flags
+ late
+   ✦ ⣷ new here
+
+Spaces
+ § proj
+   └─ Λ api
+ § notes
+ § tools
+ ✦ late

@@ -1,0 +1,19 @@
+# the user's own order: notes is pinned on top, proj and tools stand where they were moved, a project the order does not know comes last; who works changes nothing
+Agents
+ notes ★{group_stale}
+   § weekly summary{title_idle_stale}
+ proj{group}
+   § plan the release{title_idle}
+   └─ api{group}
+     Λ add pagination{title_idle}
+ tools{group}
+   § ⣷ rename flags{title_working}
+ late{group}
+   ✦ ⣷ new here{title_working}
+
+Spaces
+ § proj{space_idle}
+   └─ Λ api{space_idle}
+ § notes{space_idle}
+ § tools{space_working_claude}
+ ✦ late{space_working_gemini}
